@@ -42,56 +42,6 @@ import { PwaInstallService } from '../../../core/pwa/pwa-install.service';
       (pwa-install-backend-event)="onPluginEvent('pwa-install-backend-event', $event)"
     ></pwa-install>
 
-    <!-- Contextual Atralume Install Popover (touch-friendly, accessible, non-blocking) -->
-    @if (pwa.showPopover()) {
-      <aside
-        class="rv-install-popover"
-        role="dialog"
-        aria-modal="false"
-        aria-labelledby="rv-install-title"
-      >
-        <div class="rv-install-head">
-          <img src="icons/icon-192.png" alt="Ritvena" width="40" height="40" class="rv-install-logo" />
-          <div class="rv-install-copy">
-            <strong id="rv-install-title">Instala Ritvena</strong>
-            <p>
-              Accede directamente desde tu pantalla de inicio y utiliza Ritvena como una aplicación independiente.
-            </p>
-          </div>
-          <button
-            atrIconButton
-            type="button"
-            aria-label="Cerrar aviso de instalación"
-            (click)="pwa.dismissPopover()"
-          >
-            <atr-icon name="close"></atr-icon>
-          </button>
-        </div>
-
-        <div class="rv-install-actions">
-          <button
-            atrButton
-            appearance="text"
-            size="small"
-            type="button"
-            (click)="pwa.dismissPopover()"
-          >
-            Ahora no
-          </button>
-          <button
-            atrButton
-            appearance="filled"
-            size="small"
-            type="button"
-            (click)="pwa.openInstallDialog()"
-          >
-            <atr-icon name="download"></atr-icon>
-            Instalar
-          </button>
-        </div>
-      </aside>
-    }
-
     <!-- Honest browser-specific manual install guide when Chromium/Android did not emit beforeinstallprompt -->
     @if (pwa.manualGuideOpen()) {
       <aside
@@ -310,9 +260,7 @@ export class PwaInstallComponent implements AfterViewInit, OnDestroy {
 
   @HostListener('document:keydown.escape')
   onEscape(): void {
-    if (this.pwa.showPopover()) {
-      this.pwa.dismissPopover();
-    } else if (this.pwa.manualGuideOpen()) {
+    if (this.pwa.manualGuideOpen()) {
       this.pwa.closeManualGuide();
     }
   }

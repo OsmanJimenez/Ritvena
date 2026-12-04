@@ -47,8 +47,6 @@ declare global {
   }
 }
 
-const DISMISS_KEY = 'ritvena-pwa-popover-dismissed-at';
-const DISMISS_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const PLUGIN_VERSION = '0.7.0';
 
 /**
@@ -88,35 +86,10 @@ export class PwaInstallService {
   private lastUserChoice: string | null = null;
   private lastFailureDetail: Record<string, unknown> | null = null;
 
-  private readonly popoverDismissed = signal(this.isDismissedInStorage());
-  private readonly popoverReady = signal(false);
-
   /** True when the browser actually provides a programmatic install API (native prompt or Web Install API) */
   readonly hasNativeInstallCapability = computed(
     () => this.capturedPromptEvent() !== null || this.isWebInstallSupported(),
   );
-
-  /**
-   * Shows the contextual Atralume install popover ONLY when:
-   * - Running in browser (not standalone)
-   * - Not recently dismissed
-   * - Not actively editing or exporting media
-   * - Either native install is available or touch mobile manual guidance is helpful
-   */
-  readonly showPopover = computed(() => {
-    if (
-      this.isStandalone() ||
-      this.popoverDismissed() ||
-      !this.popoverReady() ||
-      this.manualGuideOpen()
-    ) {
-      return false;
-    }
-    if (this.workspace.isProcessing() || this.workspace.videoAssets().length > 0) {
-      return false;
-    }
-    return this.hasNativeInstallCapability() || this.pluginAvailable() || this.isTouchDevice();
-  });
 
   /** Permanent discreet header install button whenever app is not running standalone */
   readonly showHeaderInstallButton = computed(() => !this.isStandalone());
@@ -198,10 +171,6 @@ export class PwaInstallService {
       }
     });
 
-    setTimeout(() => {
-      this.popoverReady.set(true);
-    }, 2500);
-
     if (this.swUpdate?.isEnabled) {
       this.swUpdate.versionUpdates.subscribe((evt) => {
         if (evt.type === 'VERSION_READY') {
@@ -240,7 +209,6 @@ export class PwaInstallService {
    */
   openInstallDialog(forcePluginDialog = false): void {
     this.lastError.set(null);
-    this.popoverDismissed.set(true);
 
     if (forcePluginDialog || this.hasNativeInstallCapability() || this.isAppleMobile()) {
       this.manualGuideOpen.set(false);
@@ -265,16 +233,6 @@ export class PwaInstallService {
 
   closeManualGuide(): void {
     this.manualGuideOpen.set(false);
-  }
-
-  dismissPopover(): void {
-    this.popoverDismissed.set(true);
-    try {
-      localStorage.setItem(DISMISS_KEY, String(Date.now()));
-    } catch {
-      // ignore storage restrictions
-    }
-    this.logEvent('popover-dismissed', { cooldownDays: 7 });
   }
 
   recordPluginEvent(eventName: string, rawDetail: unknown, isInstallAvailable?: boolean): void {
@@ -546,27 +504,6 @@ export class PwaInstallService {
     const atMs = typeof performance !== 'undefined' ? Math.round(performance.now()) : 0;
     this.diagnosticLog.update((list) =>
       [{ timestamp: new Date().toISOString(), atMs, event, detail }, ...list].slice(0, 30),
-    );
-  }
-
-  private isDismissedInStorage(): boolean {
-    try {
-      const raw = localStorage.getItem(DISMISS_KEY);
-      if (!raw) {
-        return false;
-      }
-      const ts = Number(raw);
-      return Number.isFinite(ts) && Date.now() - ts < DISMISS_COOLDOWN_MS;
-    } catch {
-      return false;
-    }
-  }
-
-  private isTouchDevice(): boolean {
-    return (
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(pointer: coarse)').matches
     );
   }
 
