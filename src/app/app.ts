@@ -7,11 +7,20 @@ import { PwaInstallService } from './core/pwa/pwa-install.service';
 import { ThemeService } from './core/theme/theme.service';
 import { RITVENA_TOOL_CATALOG } from './domain/operations/operation.models';
 import { WorkspaceStateService } from './infrastructure/storage/workspace-state.service';
+import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install.component';
 
 @Component({
   selector: 'rv-root',
   standalone: true,
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, AtralumeButton, AtralumeIconButton, AtralumeIcon],
+  imports: [
+    RouterOutlet,
+    RouterLink,
+    RouterLinkActive,
+    AtralumeButton,
+    AtralumeIconButton,
+    AtralumeIcon,
+    PwaInstallComponent,
+  ],
   template: `
     <div class="rv-shell">
       <header class="rv-topbar">
@@ -50,13 +59,13 @@ import { WorkspaceStateService } from './infrastructure/storage/workspace-state.
             </button>
           }
 
-          @if (pwa.canPromptInstall() && !pwa.isStandalone()) {
+          @if (pwa.showHeaderInstallButton()) {
             <button
               atrButton
               appearance="outlined"
               size="small"
               type="button"
-              (click)="pwa.promptInstall()"
+              (click)="pwa.openInstallDialog()"
             >
               <atr-icon name="download"></atr-icon>
               Instalar
@@ -123,6 +132,7 @@ import { WorkspaceStateService } from './infrastructure/storage/workspace-state.
           <span>Formato</span>
         </a>
       </nav>
+      <rv-pwa-install />
     </div>
   `,
   styles: `

@@ -22,8 +22,10 @@
    - **Corrección:** `"id": "/Ritvena/"`, `"scope": "/Ritvena/"`, `"start_url": "/Ritvena/"` y `"prefer_related_applications": false`.
 2. **Icono SVG en `manifest.webmanifest`:**
    - El servidor WebAPK de Chrome para Android requiere iconos raster PNG (`192×192`, `512×512` y `512×512 maskable`). Se eliminó `favicon.svg` del array `icons` del manifiesto (se mantiene en `<link rel="icon">` de `index.html`).
-3. **Captura temprana de `beforeinstallprompt`:**
-   - Se trasladó la captura a `PwaInstallService` inicializado mediante `provideAppInitializer` en `app.config.ts` para no perder eventos emitidos antes del montaje de `AppComponent`, consumiendo cada evento una sola vez.
+3. **Integración especializada con `@khmyznikov/pwa-install@0.7.0` (MIT, 100 % local vía NPM):**
+   - `PwaInstallService` (`provideAppInitializer`) es el único propietario de `beforeinstallprompt` y `appinstalled`, transfiriendo el evento a `<pwa-install>` mediante `externalPromptEvent` (cero listeners duplicados).
+   - `PwaInstallComponent` encapsula el Web Component (`CUSTOM_ELEMENTS_SCHEMA` acotado) con `manual-apple="true"`, `manual-chrome="true"`, soporte de `navigator.install()` (Web Install API) y fallback de instrucciones específicas para Chrome Android, Samsung Internet, Edge, Firefox, Safari y navegadores internos.
+   - Popover contextual con Atralume («Instala Ritvena» / «Ahora no» / cierre con Escape) visible solo fuera de `standalone` y cuando no hay edición ni exportación activa, más botón discreto permanente «Instalar» en el encabezado y botón «Copiar diagnóstico» ante fallos de instalación.
 
 ---
 

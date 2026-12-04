@@ -80,4 +80,19 @@ test.describe('PWA manifest, PNG icons & Chrome DevTools Protocol checks', () =>
     expect(manifestResult.errors).toEqual([]);
     expect(manifestResult.url).toContain('manifest.webmanifest');
   });
+
+  test('renders <pwa-install> Web Component and opens install dialog on click', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('pwa-install')).toHaveCount(1);
+
+    const installBtn = page.getByRole('button', { name: /Instalar/i }).first();
+    await expect(installBtn).toBeVisible();
+    await installBtn.click();
+
+    const isHidden = await page.evaluate(() => {
+      const el = document.querySelector('pwa-install') as { isDialogHidden?: boolean } | null;
+      return el?.isDialogHidden;
+    });
+    expect(isHidden).toBe(false);
+  });
 });
