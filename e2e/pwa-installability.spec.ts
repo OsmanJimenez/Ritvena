@@ -87,8 +87,25 @@ test.describe('PWA manifest, PNG icons & Chrome DevTools Protocol checks', () =>
     await page.goto('/');
     await expect(page.locator('pwa-install')).toHaveCount(1);
 
-    const captureReady = await page.evaluate(() => Boolean((window as unknown as { __ritvenaPwaCapture?: unknown }).__ritvenaPwaCapture));
-    expect(captureReady).toBe(true);
+    const captureState = await page.evaluate(() => {
+      const cap = (window as unknown as {
+        __ritvenaPwaCapture?: {
+          manifestBeforeAngular?: { href?: string } | null;
+          headMutations?: unknown[];
+        };
+      }).__ritvenaPwaCapture;
+      const manifestNow = document.querySelector<HTMLLinkElement>('link[rel~="manifest"]')?.href ?? null;
+      return {
+        ready: Boolean(cap),
+        manifestBeforeAngular: cap?.manifestBeforeAngular?.href ?? null,
+        manifestNow,
+        headMutations: cap?.headMutations ?? [],
+      };
+    });
+    expect(captureState.ready).toBe(true);
+    expect(captureState.manifestBeforeAngular).toContain('manifest.webmanifest');
+    expect(captureState.manifestNow).toContain('manifest.webmanifest');
+    expect(captureState.headMutations).toEqual([]);
 
     const installBtn = page.getByRole('button', { name: /Instalar/i }).first();
     await expect(installBtn).toBeVisible();

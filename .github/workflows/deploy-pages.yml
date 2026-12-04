@@ -41,6 +41,9 @@ jobs:
       - name: Build production PWA for GitHub Pages
         run: npm run build:pages
 
+      - name: Verify PWA dist integrity (manifest, PNGs, ngsw SHA-1 hashes)
+        run: npm run verify:dist
+
       - name: Setup Pages
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/configure-pages@v5

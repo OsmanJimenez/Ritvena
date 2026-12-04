@@ -1,5 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { SwUpdate } from '@angular/service-worker';
+import { BUILD_INFO } from '../../../environments/build-info';
 import { environment } from '../../../environments/environment';
 import { WorkspaceStateService } from '../../infrastructure/storage/workspace-state.service';
 
@@ -20,12 +21,22 @@ export interface PwaDiagnosticEvent {
   detail: Record<string, unknown> | string | null;
 }
 
+interface HeadLinkSnapshot {
+  rel: string;
+  attrHref: string | null;
+  href: string;
+}
+
 interface PreBootstrapPwaCapture {
   promptEvent: Event | null;
   capturedAtMs: number | null;
   appInstalled: boolean;
   installedAtMs: number | null;
   listenerAttachedAtMs: number;
+  baseURIAtHead?: string;
+  linksBeforeAngular?: HeadLinkSnapshot[];
+  manifestBeforeAngular?: HeadLinkSnapshot | null;
+  headMutations?: Array<Record<string, unknown>>;
   onPrompt: ((event: Event) => void) | null;
   onInstalled: (() => void) | null;
 }
@@ -71,6 +82,8 @@ export class PwaInstallService {
   private capturedBeforeAngular = false;
   private angularInitAtMs: number | null = null;
   private pluginMountedAtMs: number | null = null;
+  private manifestAfterAngular: HeadLinkSnapshot | null = null;
+  private manifestAfterPlugin: HeadLinkSnapshot | null = null;
   private lastPluginBackend: string | null = null;
   private lastUserChoice: string | null = null;
   private lastFailureDetail: Record<string, unknown> | null = null;
@@ -174,6 +187,7 @@ export class PwaInstallService {
       capturedBeforeAngular: this.capturedBeforeAngular,
       lifecycleState: this.lifecycleState(),
     });
+    this.manifestAfterAngular = this.snapshotManifestLink();
 
     standaloneMq?.addEventListener?.('change', (e) => {
       this.isStandalone.set(e.matches);
@@ -207,7 +221,11 @@ export class PwaInstallService {
     this.openDialogCallback = handler;
     this.pluginMountedAtMs =
       typeof performance !== 'undefined' ? Math.round(performance.now()) : null;
-    this.logEvent('plugin-mounted', { pluginMountedAtMs: this.pluginMountedAtMs });
+    this.manifestAfterPlugin = this.snapshotManifestLink();
+    this.logEvent('plugin-mounted', {
+      pluginMountedAtMs: this.pluginMountedAtMs,
+      manifestPresentAfterPlugin: Boolean(this.manifestAfterPlugin),
+    });
   }
 
   unregisterDialogHandler(): void {
@@ -379,38 +397,54 @@ export class PwaInstallService {
     }
 
     let manifestInfo: Record<string, unknown> = { linkHref: null };
+    let currentLinks: HeadLinkSnapshot[] = [];
     if (typeof document !== 'undefined') {
-      const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+      currentLinks = Array.from(document.querySelectorAll('link')).map((l) => ({
+        rel: l.rel,
+        attrHref: l.getAttribute('href'),
+        href: l.href,
+      }));
+      const link = document.querySelector<HTMLLinkElement>('link[rel~="manifest"]');
       const href = link?.href ?? null;
-      manifestInfo = { linkHref: href };
+      manifestInfo = {
+        linkHref: href,
+        attrHref: link?.getAttribute('href') ?? null,
+        rel: link?.rel ?? null,
+      };
       if (href) {
         try {
           const resp = await fetch(href, { cache: 'no-store' });
           if (resp.ok) {
             const parsed = (await resp.json()) as Record<string, unknown>;
             manifestInfo = {
-              linkHref: href,
+              ...manifestInfo,
               status: resp.status,
+              contentType: resp.headers.get('content-type'),
               id: parsed['id'] ?? null,
               start_url: parsed['start_url'] ?? null,
               scope: parsed['scope'] ?? null,
               display: parsed['display'] ?? null,
             };
           } else {
-            manifestInfo = { linkHref: href, status: resp.status };
+            manifestInfo = { ...manifestInfo, status: resp.status };
           }
         } catch {
-          manifestInfo = { linkHref: href, fetchError: true };
+          manifestInfo = { ...manifestInfo, fetchError: true };
         }
       }
     }
+
+    const preCapture = typeof window !== 'undefined' ? window.__ritvenaPwaCapture : undefined;
 
     return JSON.stringify(
       {
         app: 'Ritvena',
         buildVersion: environment.version,
+        buildCommit: BUILD_INFO.commit,
+        buildTimestamp: BUILD_INFO.builtAt,
         pluginVersion: PLUGIN_VERSION,
         url: typeof location !== 'undefined' ? location.origin + location.pathname : '',
+        baseURI: typeof document !== 'undefined' ? document.baseURI : null,
         lifecycleState: this.lifecycleState(),
         standalone: this.isStandalone(),
         webInstallApi: this.isWebInstallSupported(),
@@ -427,6 +461,15 @@ export class PwaInstallService {
           angularInit: this.angularInitAtMs,
           pluginMounted: this.pluginMountedAtMs,
         },
+        headAudit: {
+          baseURIAtHead: preCapture?.baseURIAtHead ?? null,
+          manifestBeforeAngular: preCapture?.manifestBeforeAngular ?? null,
+          manifestAfterAngular: this.manifestAfterAngular,
+          manifestAfterPlugin: this.manifestAfterPlugin,
+          linksBeforeAngular: preCapture?.linksBeforeAngular ?? [],
+          currentLinks,
+          headMutations: preCapture?.headMutations ?? [],
+        },
         manifest: manifestInfo,
         serviceWorker: swInfo,
         userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
@@ -435,6 +478,21 @@ export class PwaInstallService {
       null,
       2,
     );
+  }
+
+  private snapshotManifestLink(): HeadLinkSnapshot | null {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    const el = document.querySelector<HTMLLinkElement>('link[rel~="manifest"]');
+    if (!el) {
+      return null;
+    }
+    return {
+      rel: el.rel,
+      attrHref: el.getAttribute('href'),
+      href: el.href,
+    };
   }
 
   private handleCapturedPrompt(event: Event, beforeAngular: boolean): void {
