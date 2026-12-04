@@ -1,0 +1,19 @@
+{
+  "name": "Ritvena — Multimedia Automation Studio",
+  "short_name": "Ritvena",
+  "description": "Simplifica la edición. Automatiza la creación. Plataforma modular de edición y automatización multimedia 100 % local.",
+  "theme_color": "#0f766e",
+  "background_color": "#0d1117",
+  "display": "standalone",
+  "orientation": "any",
+  "scope": "./",
+  "start_url": "./",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

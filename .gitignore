@@ -1,0 +1,21 @@
+# Dependencies
+/node_modules
+
+# Build outputs
+/dist
+/out-tsc
+/.angular/cache
+
+# Tests & Playwright
+/test-results
+/playwright-report
+/blob-report
+/coverage
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+*.log
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

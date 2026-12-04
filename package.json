@@ -1,0 +1,52 @@
+{
+  "name": "ritvena",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ritvena — Multimedia Automation Studio. 100% local, browser-native modular video and audio editing and automation.",
+  "license": "MIT",
+  "scripts": {
+    "start": "ng serve --port 4330",
+    "build": "ng build --configuration=production",
+    "build:pages": "ng build --configuration=production --base-href=/Ritvena/",
+    "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.spec.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "verify": "npm run typecheck && npm run test && npm run build"
+  },
+  "dependencies": {
+    "@angular/cdk": "22.2.4",
+    "@angular/common": "22.2.4",
+    "@angular/compiler": "22.2.4",
+    "@angular/core": "22.2.4",
+    "@angular/forms": "22.2.4",
+    "@angular/platform-browser": "22.2.4",
+    "@angular/router": "22.2.4",
+    "@angular/service-worker": "22.2.4",
+    "@osmanjimenez/atralume": "^0.2.5",
+    "@taiga-ui/addon-table": "^5.31.0",
+    "@taiga-ui/cdk": "^5.31.0",
+    "@taiga-ui/core": "^5.31.0",
+    "@taiga-ui/event-plugins": "^5.1.0",
+    "@taiga-ui/icons": "^5.31.0",
+    "@taiga-ui/kit": "^5.31.0",
+    "@taiga-ui/layout": "^5.31.0",
+    "@taiga-ui/polymorpheus": "^5.0.1",
+    "@zip.js/zip.js": "^2.25.1",
+    "dexie": "^4.4.7",
+    "mediabunny": "^1.66.5",
+    "rxjs": "7.8.2",
+    "tslib": "2.8.1",
+    "wavesurfer.js": "^8.1.1"
+  },
+  "devDependencies": {
+    "@angular/build": "22.2.4",
+    "@angular/cli": "22.2.4",
+    "@angular/compiler-cli": "22.2.4",
+    "@playwright/test": "^1.58.2",
+    "fast-check": "^4.11.0",
+    "jsdom": "^27.4.0",
+    "typescript": "6.0.3",
+    "vitest": "^4.1.11"
+  }
+}

@@ -1,0 +1,1211 @@
+import { Injectable, inject } from '@angular/core';
+import {
+  ALL_FORMATS,
+  AudioBufferSource,
+  BlobSource,
+  BufferTarget,
+  CanvasSink,
+  CanvasSource,
+  Conversion,
+  ConversionOptions,
+  Input,
+  Mp4OutputFormat,
+  Output,
+  QUALITY_HIGH,
+  QUALITY_LOW,
+  QUALITY_MEDIUM,
+  QUALITY_VERY_HIGH,
+  Quality,
+  VideoSampleSink,
+  WavOutputFormat,
+  WebMOutputFormat,
+} from 'mediabunny';
+import { CapabilitiesService } from '../../core/capabilities/capabilities.service';
+import {
+  ExportConfiguration,
+  ExportQualityPreset,
+  ExportResultItem,
+  MediaAsset,
+  MediaMetadata,
+  MediaSegment,
+  OutputContainerFormat,
+  PrecisionMode,
+  ProcessingProgress,
+} from '../../domain/media/media.models';
+import {
+  AspectRatioPreset,
+  AudioEditParams,
+  MergeClipItem,
+  MusicOperationParams,
+  ResizeOperationParams,
+  TrimOperationParams,
+} from '../../domain/operations/operation.models';
+import { getVideoBitrateForPreset, planExportStrategy } from '../../domain/export/export-planner';
+import { AudioMixerEngine } from '../audio/audio-mixer.engine';
+
+@Injectable({ providedIn: 'root' })
+export class MediabunnyEngine {
+  private readonly capabilities = inject(CapabilitiesService);
+  private readonly audioMixer = inject(AudioMixerEngine);
+
+  /**
+   * RF-01: Inspects a local video or audio file using Mediabunny without loading it all into memory.
+   */
+  async inspectFile(file: File): Promise<MediaAsset> {
+    const objectUrl = URL.createObjectURL(file);
+    const id = `asset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    try {
+      const input = new Input({
+        source: new BlobSource(file),
+        formats: ALL_FORMATS,
+      });
+
+      try {
+        const format = await input.getFormat();
+        const duration = (await input.computeDuration()) || 0;
+        const tracks = await input.getTracks();
+        const videoTrack = await input.getPrimaryVideoTrack();
+        const audioTrack = await input.getPrimaryAudioTrack();
+
+        let videoInfo: MediaMetadata['video'] = null;
+        if (videoTrack) {
+          const codec = (await videoTrack.getCodec()) ?? 'desconocido';
+          let fps: number | null = null;
+          let isVariableFrameRate = false;
+          let bitrate: number | null = null;
+
+          try {
+            const metrics = await videoTrack.computePacketStats(120);
+            fps = Number.isFinite(metrics.averagePacketRate)
+              ? Math.round(metrics.averagePacketRate * 100) / 100
+              : null;
+            bitrate = Number.isFinite(metrics.averageBitrate)
+              ? Math.round(metrics.averageBitrate)
+              : null;
+          } catch {
+            // Optional stats
+          }
+
+          try {
+            const decoderCfg = await videoTrack.getDecoderConfig();
+            const cs = decoderCfg?.colorSpace;
+            const transfer = String(cs?.transfer ?? '').toLowerCase();
+            const primaries = String(cs?.primaries ?? '').toLowerCase();
+            const isHdr =
+              transfer.includes('pq') ||
+              transfer.includes('hlg') ||
+              transfer.includes('2084') ||
+              primaries.includes('2020');
+            videoInfo = {
+              codec,
+              width: videoTrack.codedWidth,
+              height: videoTrack.codedHeight,
+              displayWidth: videoTrack.displayWidth,
+              displayHeight: videoTrack.displayHeight,
+              rotation: videoTrack.rotation,
+              fps,
+              isVariableFrameRate,
+              bitrate,
+              colorSpace: cs?.primaries ?? null,
+              isHdr,
+            };
+          } catch {
+            videoInfo = {
+              codec,
+              width: videoTrack.codedWidth,
+              height: videoTrack.codedHeight,
+              displayWidth: videoTrack.displayWidth,
+              displayHeight: videoTrack.displayHeight,
+              rotation: videoTrack.rotation,
+              fps,
+              isVariableFrameRate,
+              bitrate,
+              colorSpace: null,
+              isHdr: false,
+            };
+          }
+        }
+
+        let audioInfo: MediaMetadata['audio'] = null;
+        if (audioTrack) {
+          const codec = (await audioTrack.getCodec()) ?? 'desconocido';
+          let bitrate: number | null = null;
+          try {
+            const stats = await audioTrack.computePacketStats(120);
+            bitrate = Number.isFinite(stats.averageBitrate)
+              ? Math.round(stats.averageBitrate)
+              : null;
+          } catch {
+            // ignore
+          }
+          audioInfo = {
+            codec,
+            sampleRate: audioTrack.sampleRate,
+            channels: audioTrack.numberOfChannels,
+            bitrate,
+          };
+        }
+
+        const kind = videoTrack ? 'video' : 'audio';
+        const thumbnailUrl =
+          kind === 'video' ? await this.generateThumbnail(file, Math.min(1, duration * 0.15)) : null;
+
+        return {
+          id,
+          name: file.name,
+          kind,
+          file,
+          objectUrl,
+          thumbnailUrl,
+          addedAt: Date.now(),
+          metadata: {
+            container: format.name,
+            duration,
+            sizeBytes: file.size,
+            mimeType: file.type || (kind === 'video' ? 'video/mp4' : 'audio/mpeg'),
+            hasVideo: Boolean(videoTrack),
+            hasAudio: Boolean(audioTrack),
+            video: videoInfo,
+            audio: audioInfo,
+            trackCount: tracks.length,
+          },
+        };
+      } finally {
+        input.dispose();
+      }
+    } catch {
+      // Fallback to native HTML5 media element inspection (CA-11: resilient error handling)
+      return this.inspectWithHtmlFallback(file, id, objectUrl);
+    }
+  }
+
+  /**
+   * Generates a single video thumbnail at a specific timestamp using Mediabunny CanvasSink.
+   */
+  async generateThumbnail(
+    file: File,
+    timestampSec: number,
+    maxWidth = 320,
+  ): Promise<string | null> {
+    try {
+      const input = new Input({
+        source: new BlobSource(file),
+        formats: ALL_FORMATS,
+      });
+      try {
+        const videoTrack = await input.getPrimaryVideoTrack();
+        if (!videoTrack) {
+          return null;
+        }
+        const canDecode = await videoTrack.canDecode();
+        if (!canDecode) {
+          return this.generateThumbnailHtmlFallback(file, timestampSec, maxWidth);
+        }
+        const sink = new CanvasSink(videoTrack, {
+          width: maxWidth,
+          fit: 'contain',
+        });
+        const wrapped = await sink.getCanvas(Math.max(0, timestampSec));
+        if (!wrapped) {
+          return null;
+        }
+        const canvas = wrapped.canvas;
+        if (canvas instanceof HTMLCanvasElement) {
+          return canvas.toDataURL('image/jpeg', 0.78);
+        }
+        if (typeof OffscreenCanvas !== 'undefined' && canvas instanceof OffscreenCanvas) {
+          const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.78 });
+          return await this.blobToDataUrl(blob);
+        }
+        return null;
+      } finally {
+        input.dispose();
+      }
+    } catch {
+      return this.generateThumbnailHtmlFallback(file, timestampSec, maxWidth);
+    }
+  }
+
+  /**
+   * RF-02.1: Trim video (keep or remove range) with fast keyframe copy or precise WebCodecs transcode.
+   */
+  async trimVideo(
+    asset: MediaAsset,
+    params: TrimOperationParams,
+    exportConfig: ExportConfiguration,
+    onProgress?: (progress: ProcessingProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<ExportResultItem> {
+    if (params.mode === 'remove') {
+      // Stitch [0, start] + [end, duration]
+      const clips: MergeClipItem[] = [];
+      if (params.start > 0.1) {
+        clips.push({ assetId: asset.id, startSec: 0, endSec: params.start });
+      }
+      if (asset.metadata.duration - params.end > 0.1) {
+        clips.push({
+          assetId: asset.id,
+          startSec: params.end,
+          endSec: asset.metadata.duration,
+        });
+      }
+      if (clips.length === 0) {
+        throw new Error('No puedes eliminar el vídeo completo; deja al menos un fragmento.');
+      }
+      if (clips.length === 1) {
+        return this.trimVideo(
+          asset,
+          { ...params, mode: 'keep', start: clips[0].startSec, end: clips[0].endSec },
+          exportConfig,
+          onProgress,
+          signal,
+        );
+      }
+      return this.mergeVideos([asset], clips, exportConfig, onProgress, signal);
+    }
+
+    const plan = planExportStrategy({
+      operation: 'trim',
+      assets: [asset],
+      config: { ...exportConfig, precision: params.precision },
+      capabilities: this.capabilities.capabilities(),
+    });
+
+    const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
+    const target = new BufferTarget();
+    const output = new Output({
+      format: this.createOutputFormat(plan.outputFormat),
+      target,
+    });
+
+    try {
+      onProgress?.({
+        phase: 'preparing',
+        determinate: false,
+        ratio: 0,
+        message:
+          plan.strategy === 'stream-copy'
+            ? 'Preparando corte rápido sin recodificación…'
+            : 'Preparando corte preciso con WebCodecs…',
+      });
+
+      const videoOpts = this.buildVideoOptions(exportConfig, plan.strategy === 'stream-copy');
+      const conversionOpts: ConversionOptions = {
+        input,
+        output,
+        trim: { start: params.start, end: params.end },
+        copy: plan.strategy === 'stream-copy' ? {} : false,
+        video: videoOpts,
+        audio: asset.metadata.hasAudio ? { codec: plan.outputFormat === 'webm' ? 'opus' : 'aac' } : { discard: true },
+        showWarnings: false,
+      };
+
+      const conversion = await Conversion.init(conversionOpts);
+      if (!conversion.isValid) {
+        throw new Error(
+          'No se pudo inicializar el corte con la configuración actual. Prueba con el modo preciso o formato MP4/WebM.',
+        );
+      }
+
+      const abortHandler = () => {
+        void conversion.cancel();
+      };
+      signal?.addEventListener('abort', abortHandler, { once: true });
+
+      conversion.onProgress = (ratio) => {
+        onProgress?.({
+          phase: 'processing',
+          determinate: true,
+          ratio,
+          message: `Procesando corte (${Math.round(ratio * 100)} %)…`,
+        });
+      };
+
+      await conversion.execute();
+      signal?.removeEventListener('abort', abortHandler);
+
+      const buffer = target.buffer;
+      if (!buffer) {
+        throw new Error('No se generó ningún archivo de salida.');
+      }
+
+      const mime = this.getMimeForFormat(plan.outputFormat);
+      const blob = new Blob([buffer], { type: mime });
+      const filename = `${exportConfig.filenameBase}.${plan.outputFormat}`;
+
+      return {
+        filename,
+        blob,
+        sizeBytes: blob.size,
+        durationSec: Math.max(0, params.end - params.start),
+        format: plan.outputFormat,
+        strategy: plan.strategy,
+      };
+    } finally {
+      input.dispose();
+    }
+  }
+
+  /**
+   * RF-02.2..RF-02.7: Splits a video into multiple segments sequentially to keep memory low (CA-09).
+   */
+  async splitSegments(
+    asset: MediaAsset,
+    segments: MediaSegment[],
+    precision: PrecisionMode,
+    exportConfig: ExportConfiguration,
+    onProgress?: (progress: ProcessingProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<ExportResultItem[]> {
+    const selected = segments.filter((s) => s.selected);
+    if (selected.length === 0) {
+      throw new Error('Selecciona al menos un fragmento para exportar.');
+    }
+
+    const results: ExportResultItem[] = [];
+    for (let i = 0; i < selected.length; i++) {
+      if (signal?.aborted) {
+        throw new DOMException('División cancelada por el usuario.', 'AbortError');
+      }
+      const seg = selected[i];
+      const padIdx = String(i + 1).padStart(2, '0');
+      const segConfig: ExportConfiguration = {
+        ...exportConfig,
+        precision,
+        filenameBase: `${exportConfig.filenameBase}-parte-${padIdx}`,
+      };
+
+      const item = await this.trimVideo(
+        asset,
+        { mode: 'keep', start: seg.start, end: seg.end, precision },
+        segConfig,
+        (inner) => {
+          const overall = (i + inner.ratio) / selected.length;
+          onProgress?.({
+            phase: 'processing',
+            determinate: true,
+            ratio: overall,
+            currentItemIndex: i + 1,
+            totalItems: selected.length,
+            message: `Exportando fragmento ${i + 1} de ${selected.length} (${Math.round(overall * 100)} %)…`,
+          });
+        },
+        signal,
+      );
+      results.push(item);
+    }
+
+    return results;
+  }
+
+  /**
+   * RF-03: Adds/mixes music into a video.
+   * Uses Mediabunny composable output + AudioBufferSource to preserve original video stream
+   * without re-encoding whenever compatible (CA-05, CA-06, CA-07).
+   */
+  async addMusicToVideo(
+    videoAsset: MediaAsset,
+    audioAsset: MediaAsset,
+    params: MusicOperationParams,
+    exportConfig: ExportConfiguration,
+    onProgress?: (progress: ProcessingProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<ExportResultItem> {
+    const plan = planExportStrategy({
+      operation: 'music',
+      assets: [videoAsset, audioAsset],
+      config: exportConfig,
+      capabilities: this.capabilities.capabilities(),
+      requiresAudioMix: true,
+    });
+
+    onProgress?.({
+      phase: 'preparing',
+      determinate: false,
+      ratio: 0.05,
+      message: 'Mezclando pista musical y volumen con Web Audio…',
+    });
+
+    if (signal?.aborted) {
+      throw new DOMException('Operación cancelada.', 'AbortError');
+    }
+
+    const mixedAudioBuffer = await this.audioMixer.renderMusicMix(
+      videoAsset.file,
+      videoAsset.metadata.duration,
+      audioAsset.file,
+      params,
+    );
+
+    if (signal?.aborted) {
+      throw new DOMException('Operación cancelada.', 'AbortError');
+    }
+
+    const input = new Input({ source: new BlobSource(videoAsset.file), formats: ALL_FORMATS });
+    const target = new BufferTarget();
+    const output = new Output({
+      format: this.createOutputFormat(plan.outputFormat),
+      target,
+    });
+
+    try {
+      const copyVideo = plan.videoAction === 'copy';
+      const videoConversion = await Conversion.init({
+        input,
+        output,
+        composable: true,
+        copy: copyVideo ? {} : false,
+        video: this.buildVideoOptions(exportConfig, copyVideo),
+        audio: { discard: true },
+        showWarnings: false,
+      });
+
+      if (!videoConversion.isValid) {
+        throw new Error('No se pudo preparar la pista de vídeo para combinar con la música.');
+      }
+
+      const audioCodec = plan.outputFormat === 'webm' ? 'opus' : 'aac';
+      const audioSource = new AudioBufferSource({
+        codec: audioCodec,
+        bitrate: (exportConfig.audioBitrateKbps ?? 192) * 1000,
+      });
+      output.addAudioTrack(audioSource);
+
+      const abortHandler = () => {
+        void videoConversion.cancel();
+      };
+      signal?.addEventListener('abort', abortHandler, { once: true });
+
+      videoConversion.onProgress = (ratio) => {
+        onProgress?.({
+          phase: 'processing',
+          determinate: true,
+          ratio: 0.15 + ratio * 0.75,
+          message: copyVideo
+            ? `Conservando vídeo original y sincronizando audio (${Math.round(ratio * 100)} %)…`
+            : `Codificando vídeo con música (${Math.round(ratio * 100)} %)…`,
+        });
+      };
+
+      await output.start();
+      await Promise.all([
+        videoConversion.execute(),
+        (async () => {
+          await audioSource.add(mixedAudioBuffer);
+          audioSource.close();
+        })(),
+      ]);
+
+      signal?.removeEventListener('abort', abortHandler);
+
+      onProgress?.({
+        phase: 'packaging',
+        determinate: true,
+        ratio: 0.95,
+        message: 'Finalizando archivo multimedia…',
+      });
+
+      await output.finalize();
+
+      const buffer = target.buffer;
+      if (!buffer) {
+        throw new Error('No se pudo generar el archivo con música.');
+      }
+
+      const blob = new Blob([buffer], { type: this.getMimeForFormat(plan.outputFormat) });
+      return {
+        filename: `${exportConfig.filenameBase}-musica.${plan.outputFormat}`,
+        blob,
+        sizeBytes: blob.size,
+        durationSec: videoAsset.metadata.duration,
+        format: plan.outputFormat,
+        strategy: plan.strategy,
+      };
+    } finally {
+      input.dispose();
+    }
+  }
+
+  /**
+   * RF-06: Audio utilities (mute video losslessly, adjust volume, or extract audio).
+   */
+  async editAudio(
+    asset: MediaAsset,
+    params: AudioEditParams,
+    exportConfig: ExportConfiguration,
+    onProgress?: (progress: ProcessingProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<ExportResultItem> {
+    if (params.action === 'mute') {
+      const plan = planExportStrategy({
+        operation: 'audio-edit',
+        assets: [asset],
+        config: exportConfig,
+        capabilities: this.capabilities.capabilities(),
+        requiresAudioMix: false,
+      });
+
+      const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
+      const target = new BufferTarget();
+      const output = new Output({
+        format: this.createOutputFormat(plan.outputFormat),
+        target,
+      });
+
+      try {
+        const conversion = await Conversion.init({
+          input,
+          output,
+          copy: plan.strategy === 'stream-copy' ? {} : false,
+          video: this.buildVideoOptions(exportConfig, plan.strategy === 'stream-copy'),
+          audio: { discard: true },
+          showWarnings: false,
+        });
+        const abortHandler = () => void conversion.cancel();
+        signal?.addEventListener('abort', abortHandler, { once: true });
+        conversion.onProgress = (ratio) => {
+          onProgress?.({
+            phase: 'processing',
+            determinate: true,
+            ratio,
+            message: `Eliminando audio (${Math.round(ratio * 100)} %)…`,
+          });
+        };
+        await conversion.execute();
+        signal?.removeEventListener('abort', abortHandler);
+
+        const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(plan.outputFormat) });
+        return {
+          filename: `${exportConfig.filenameBase}-sin-audio.${plan.outputFormat}`,
+          blob,
+          sizeBytes: blob.size,
+          durationSec: asset.metadata.duration,
+          format: plan.outputFormat,
+          strategy: plan.strategy,
+        };
+      } finally {
+        input.dispose();
+      }
+    }
+
+    if (params.action === 'extract-audio') {
+      const audioFormat: OutputContainerFormat =
+        exportConfig.format === 'wav' ? 'wav' : 'm4a';
+      const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
+      const target = new BufferTarget();
+      const output = new Output({
+        format: audioFormat === 'wav' ? new WavOutputFormat() : new Mp4OutputFormat(),
+        target,
+      });
+      try {
+        const conversion = await Conversion.init({
+          input,
+          output,
+          video: { discard: true },
+          audio: audioFormat === 'wav' ? {} : { codec: 'aac' },
+          showWarnings: false,
+        });
+        const abortHandler = () => void conversion.cancel();
+        signal?.addEventListener('abort', abortHandler, { once: true });
+        conversion.onProgress = (ratio) => {
+          onProgress?.({
+            phase: 'processing',
+            determinate: true,
+            ratio,
+            message: `Extrayendo audio (${Math.round(ratio * 100)} %)…`,
+          });
+        };
+        await conversion.execute();
+        signal?.removeEventListener('abort', abortHandler);
+
+        const blob = new Blob([target.buffer!], {
+          type: audioFormat === 'wav' ? 'audio/wav' : 'audio/mp4',
+        });
+        return {
+          filename: `${exportConfig.filenameBase}-audio.${audioFormat}`,
+          blob,
+          sizeBytes: blob.size,
+          durationSec: asset.metadata.duration,
+          format: audioFormat,
+          strategy: 'webcodecs-transcode',
+        };
+      } finally {
+        input.dispose();
+      }
+    }
+
+    // Volume adjustment preserving original video stream
+    onProgress?.({
+      phase: 'preparing',
+      determinate: false,
+      ratio: 0.1,
+      message: 'Ajustando ganancia de audio…',
+    });
+    const adjustedAudio = await this.audioMixer.renderAdjustedVolume(asset.file, params.volume);
+    const format: OutputContainerFormat = exportConfig.format === 'webm' ? 'webm' : 'mp4';
+    const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
+    const target = new BufferTarget();
+    const output = new Output({ format: this.createOutputFormat(format), target });
+
+    try {
+      const videoConversion = await Conversion.init({
+        input,
+        output,
+        composable: true,
+        copy: {},
+        audio: { discard: true },
+        showWarnings: false,
+      });
+      const audioSource = new AudioBufferSource({
+        codec: format === 'webm' ? 'opus' : 'aac',
+        bitrate: 192_000,
+      });
+      output.addAudioTrack(audioSource);
+
+      videoConversion.onProgress = (ratio) => {
+        onProgress?.({
+          phase: 'processing',
+          determinate: true,
+          ratio: 0.2 + ratio * 0.75,
+          message: `Aplicando volumen (${Math.round(ratio * 100)} %)…`,
+        });
+      };
+
+      await output.start();
+      await Promise.all([
+        videoConversion.execute(),
+        (async () => {
+          await audioSource.add(adjustedAudio);
+          audioSource.close();
+        })(),
+      ]);
+      await output.finalize();
+
+      const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(format) });
+      return {
+        filename: `${exportConfig.filenameBase}-volumen.${format}`,
+        blob,
+        sizeBytes: blob.size,
+        durationSec: asset.metadata.duration,
+        format,
+        strategy: 'selective-reencode',
+      };
+    } finally {
+      input.dispose();
+    }
+  }
+
+  /**
+   * RF-04: Merges multiple video clips into a single valid MP4 or WebM file (CA-08).
+   */
+  async mergeVideos(
+    assets: MediaAsset[],
+    clips: MergeClipItem[],
+    exportConfig: ExportConfiguration,
+    onProgress?: (progress: ProcessingProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<ExportResultItem> {
+    if (clips.length === 0) {
+      throw new Error('Agrega al menos un vídeo para unir.');
+    }
+
+    const assetMap = new Map(assets.map((a) => [a.id, a]));
+    const resolvedClips = clips
+      .map((c) => ({ clip: c, asset: assetMap.get(c.assetId) }))
+      .filter((x): x is { clip: MergeClipItem; asset: MediaAsset } => Boolean(x.asset));
+
+    if (resolvedClips.length === 0) {
+      throw new Error('No se encontraron los archivos seleccionados para unir.');
+    }
+
+    const firstVideo = resolvedClips[0].asset.metadata.video;
+    const { width, height } = this.resolveTargetDimensions(
+      firstVideo?.displayWidth ?? 1280,
+      firstVideo?.displayHeight ?? 720,
+      exportConfig.resolution,
+    );
+
+    const outFormat: OutputContainerFormat = exportConfig.format === 'webm' ? 'webm' : 'mp4';
+    const target = new BufferTarget();
+    const output = new Output({
+      format: this.createOutputFormat(outFormat),
+      target,
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('No se pudo inicializar el contexto gráfico Canvas 2D.');
+    }
+
+    const videoSource = new CanvasSource(canvas, {
+      codec: outFormat === 'webm' ? 'vp9' : 'avc',
+      bitrate: getVideoBitrateForPreset(exportConfig.preset, height),
+    });
+    output.addVideoTrack(videoSource);
+
+    onProgress?.({
+      phase: 'preparing',
+      determinate: false,
+      ratio: 0.05,
+      message: 'Preparando pistas de audio para la unión…',
+    });
+
+    const mergedAudio = await this.audioMixer.renderMergedAudio(
+      resolvedClips.map(({ clip, asset }) => ({
+        file: asset.file,
+        startSec: clip.startSec,
+        endSec: clip.endSec,
+      })),
+    );
+
+    let audioSource: AudioBufferSource | null = null;
+    if (mergedAudio) {
+      audioSource = new AudioBufferSource({
+        codec: outFormat === 'webm' ? 'opus' : 'aac',
+        bitrate: 192_000,
+      });
+      output.addAudioTrack(audioSource);
+    }
+
+    await output.start();
+
+    const totalDuration = resolvedClips.reduce(
+      (sum, { clip }) => sum + Math.max(0, clip.endSec - clip.startSec),
+      0,
+    );
+    let timelineOffset = 0;
+
+    for (let i = 0; i < resolvedClips.length; i++) {
+      if (signal?.aborted) {
+        throw new DOMException('Unión cancelada por el usuario.', 'AbortError');
+      }
+      const { clip, asset } = resolvedClips[i];
+      const clipDuration = Math.max(0.05, clip.endSec - clip.startSec);
+      const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
+
+      try {
+        const videoTrack = await input.getPrimaryVideoTrack();
+        if (!videoTrack) {
+          timelineOffset += clipDuration;
+          continue;
+        }
+        const sink = new VideoSampleSink(videoTrack);
+        for await (const sample of sink.samples(clip.startSec, clip.endSec)) {
+          if (signal?.aborted) {
+            sample.close();
+            throw new DOMException('Unión cancelada por el usuario.', 'AbortError');
+          }
+          const relativeTs = Math.max(0, sample.timestamp - clip.startSec);
+          const outTs = timelineOffset + relativeTs;
+          const dur = Math.max(1 / 60, sample.duration || 1 / 30);
+
+          // Draw sample fitted into target canvas preserving aspect ratio
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, width, height);
+          const scale = Math.min(width / sample.displayWidth, height / sample.displayHeight);
+          const drawW = sample.displayWidth * scale;
+          const drawH = sample.displayHeight * scale;
+          const dx = (width - drawW) / 2;
+          const dy = (height - drawH) / 2;
+          sample.draw(ctx, dx, dy, drawW, drawH);
+          sample.close();
+
+          await videoSource.add(outTs, dur);
+
+          const ratio = Math.min(0.92, 0.1 + (outTs / Math.max(0.1, totalDuration)) * 0.82);
+          onProgress?.({
+            phase: 'processing',
+            determinate: true,
+            ratio,
+            currentItemIndex: i + 1,
+            totalItems: resolvedClips.length,
+            message: `Uniendo clip ${i + 1} de ${resolvedClips.length} (${Math.round(ratio * 100)} %)…`,
+          });
+        }
+      } finally {
+        input.dispose();
+      }
+
+      timelineOffset += clipDuration;
+    }
+
+    videoSource.close();
+
+    if (audioSource && mergedAudio) {
+      await audioSource.add(mergedAudio);
+      audioSource.close();
+    }
+
+    onProgress?.({
+      phase: 'packaging',
+      determinate: true,
+      ratio: 0.96,
+      message: 'Finalizando vídeo unido…',
+    });
+
+    await output.finalize();
+
+    const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(outFormat) });
+    return {
+      filename: `${exportConfig.filenameBase}-unido.${outFormat}`,
+      blob,
+      sizeBytes: blob.size,
+      durationSec: totalDuration,
+      format: outFormat,
+      strategy: 'webcodecs-transcode',
+    };
+  }
+
+  /**
+   * RF-05: Adapts aspect ratio and framing (fit, fill, blur-bg, solid-bg) with scale & X/Y offset.
+   */
+  async resizeVideo(
+    asset: MediaAsset,
+    params: ResizeOperationParams,
+    exportConfig: ExportConfiguration,
+    onProgress?: (progress: ProcessingProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<ExportResultItem> {
+    const srcW = asset.metadata.video?.displayWidth ?? 1280;
+    const srcH = asset.metadata.video?.displayHeight ?? 720;
+    const { width, height } = this.computeAspectDimensions(srcW, srcH, params.aspectRatio);
+
+    const outFormat: OutputContainerFormat = exportConfig.format === 'webm' ? 'webm' : 'mp4';
+    const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
+    const target = new BufferTarget();
+    const output = new Output({
+      format: this.createOutputFormat(outFormat),
+      target,
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      input.dispose();
+      throw new Error('No se pudo inicializar el lienzo de composición.');
+    }
+
+    try {
+      const conversion = await Conversion.init({
+        input,
+        output,
+        copy: false,
+        video: {
+          codec: outFormat === 'webm' ? 'vp9' : 'avc',
+          bitrate: getVideoBitrateForPreset(exportConfig.preset, Math.max(width, height)),
+          processedWidth: width,
+          processedHeight: height,
+          process: (sample) => {
+            ctx.save();
+            ctx.filter = 'none';
+
+            if (params.framing === 'solid-bg' || params.framing === 'fit') {
+              ctx.fillStyle = params.framing === 'solid-bg' ? params.backgroundColor : '#000000';
+              ctx.fillRect(0, 0, width, height);
+            } else if (params.framing === 'blur-bg') {
+              const bgScale = Math.max(width / sample.displayWidth, height / sample.displayHeight) * 1.08;
+              const bgW = sample.displayWidth * bgScale;
+              const bgH = sample.displayHeight * bgScale;
+              ctx.filter = 'blur(26px) brightness(0.65)';
+              sample.draw(ctx, (width - bgW) / 2, (height - bgH) / 2, bgW, bgH);
+              ctx.filter = 'none';
+            }
+
+            const baseScale =
+              params.framing === 'fill'
+                ? Math.max(width / sample.displayWidth, height / sample.displayHeight)
+                : Math.min(width / sample.displayWidth, height / sample.displayHeight);
+            const finalScale = baseScale * Math.max(0.25, params.scale);
+            const drawW = sample.displayWidth * finalScale;
+            const drawH = sample.displayHeight * finalScale;
+            const dx = (width - drawW) / 2 + params.offsetX * (width * 0.35);
+            const dy = (height - drawH) / 2 + params.offsetY * (height * 0.35);
+
+            sample.draw(ctx, dx, dy, drawW, drawH);
+            ctx.restore();
+            return canvas;
+          },
+        },
+        audio: asset.metadata.hasAudio ? {} : { discard: true },
+        showWarnings: false,
+      });
+
+      const abortHandler = () => void conversion.cancel();
+      signal?.addEventListener('abort', abortHandler, { once: true });
+
+      conversion.onProgress = (ratio) => {
+        onProgress?.({
+          phase: 'processing',
+          determinate: true,
+          ratio,
+          message: `Adaptando formato ${params.aspectRatio} (${Math.round(ratio * 100)} %)…`,
+        });
+      };
+
+      await conversion.execute();
+      signal?.removeEventListener('abort', abortHandler);
+
+      const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(outFormat) });
+      return {
+        filename: `${exportConfig.filenameBase}-${params.aspectRatio.replace(':', 'x')}.${outFormat}`,
+        blob,
+        sizeBytes: blob.size,
+        durationSec: asset.metadata.duration,
+        format: outFormat,
+        strategy: 'webcodecs-transcode',
+      };
+    } finally {
+      input.dispose();
+    }
+  }
+
+  private createOutputFormat(format: OutputContainerFormat) {
+    switch (format) {
+      case 'webm':
+        return new WebMOutputFormat();
+      case 'wav':
+        return new WavOutputFormat();
+      case 'm4a':
+      case 'mp4':
+      default:
+        return new Mp4OutputFormat();
+    }
+  }
+
+  private getMimeForFormat(format: OutputContainerFormat): string {
+    switch (format) {
+      case 'webm':
+        return 'video/webm';
+      case 'wav':
+        return 'audio/wav';
+      case 'm4a':
+        return 'audio/mp4';
+      case 'mp4':
+      default:
+        return 'video/mp4';
+    }
+  }
+
+  private buildVideoOptions(config: ExportConfiguration, isStreamCopy: boolean) {
+    if (isStreamCopy) {
+      return undefined;
+    }
+    const targetHeight = this.resolutionToHeight(config.resolution);
+    const quality = this.presetToQuality(config.preset);
+    return {
+      codec: config.format === 'webm' ? ('vp9' as const) : ('avc' as const),
+      height: targetHeight,
+      frameRate: config.fps === 'original' ? undefined : config.fps,
+      bitrate: quality,
+    };
+  }
+
+  private presetToQuality(preset: ExportQualityPreset): Quality {
+    switch (preset) {
+      case 'preserve':
+        return QUALITY_VERY_HIGH;
+      case 'high':
+        return QUALITY_HIGH;
+      case 'balanced':
+        return QUALITY_MEDIUM;
+      case 'light':
+        return QUALITY_LOW;
+    }
+  }
+
+  private resolutionToHeight(res: ExportConfiguration['resolution']): number | undefined {
+    switch (res) {
+      case '720p':
+        return 720;
+      case '1080p':
+        return 1080;
+      case '1440p':
+        return 1440;
+      case '4k':
+        return 2160;
+      default:
+        return undefined;
+    }
+  }
+
+  private resolveTargetDimensions(
+    srcW: number,
+    srcH: number,
+    res: ExportConfiguration['resolution'],
+  ): { width: number; height: number } {
+    const targetH = this.resolutionToHeight(res);
+    if (!targetH) {
+      return { width: this.even(srcW), height: this.even(srcH) };
+    }
+    const ratio = srcW / Math.max(1, srcH);
+    return { width: this.even(Math.round(targetH * ratio)), height: this.even(targetH) };
+  }
+
+  computeAspectDimensions(
+    srcW: number,
+    srcH: number,
+    preset: AspectRatioPreset,
+  ): { width: number; height: number } {
+    switch (preset) {
+      case '9:16':
+        return { width: 1080, height: 1920 };
+      case '16:9':
+        return { width: 1920, height: 1080 };
+      case '1:1':
+        return { width: 1080, height: 1080 };
+      case '4:5':
+        return { width: 1080, height: 1350 };
+      case 'original':
+      default:
+        return { width: this.even(srcW), height: this.even(srcH) };
+    }
+  }
+
+  private even(n: number): number {
+    const rounded = Math.max(2, Math.round(n));
+    return rounded % 2 === 0 ? rounded : rounded + 1;
+  }
+
+  private async inspectWithHtmlFallback(
+    file: File,
+    id: string,
+    objectUrl: string,
+  ): Promise<MediaAsset> {
+    const isAudio =
+      file.type.startsWith('audio/') ||
+      /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test(file.name);
+
+    return new Promise((resolve, reject) => {
+      const el = document.createElement(isAudio ? 'audio' : 'video');
+      el.preload = 'metadata';
+      el.src = objectUrl;
+
+      el.onloadedmetadata = async () => {
+        const duration = Number.isFinite(el.duration) ? el.duration : 0;
+        if (isAudio) {
+          resolve({
+            id,
+            name: file.name,
+            kind: 'audio',
+            file,
+            objectUrl,
+            thumbnailUrl: null,
+            addedAt: Date.now(),
+            metadata: {
+              container: file.name.split('.').pop()?.toUpperCase() ?? 'AUDIO',
+              duration,
+              sizeBytes: file.size,
+              mimeType: file.type || 'audio/mpeg',
+              hasVideo: false,
+              hasAudio: true,
+              video: null,
+              audio: { codec: 'desconocido', sampleRate: 48000, channels: 2, bitrate: null },
+              trackCount: 1,
+            },
+          });
+        } else {
+          const v = el as HTMLVideoElement;
+          const thumb = await this.generateThumbnailHtmlFallback(file, Math.min(1, duration * 0.15), 320);
+          resolve({
+            id,
+            name: file.name,
+            kind: 'video',
+            file,
+            objectUrl,
+            thumbnailUrl: thumb,
+            addedAt: Date.now(),
+            metadata: {
+              container: file.name.split('.').pop()?.toUpperCase() ?? 'VIDEO',
+              duration,
+              sizeBytes: file.size,
+              mimeType: file.type || 'video/mp4',
+              hasVideo: true,
+              hasAudio: true,
+              video: {
+                codec: 'desconocido',
+                width: v.videoWidth || 1280,
+                height: v.videoHeight || 720,
+                displayWidth: v.videoWidth || 1280,
+                displayHeight: v.videoHeight || 720,
+                rotation: 0,
+                fps: null,
+                isVariableFrameRate: false,
+                bitrate: null,
+                colorSpace: null,
+                isHdr: false,
+              },
+              audio: { codec: 'desconocido', sampleRate: 48000, channels: 2, bitrate: null },
+              trackCount: 2,
+            },
+          });
+        }
+      };
+
+      el.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(
+          new Error(
+            `El archivo "${file.name}" no es compatible o está dañado para este navegador.`,
+          ),
+        );
+      };
+    });
+  }
+
+  private async generateThumbnailHtmlFallback(
+    file: File,
+    timestampSec: number,
+    maxWidth: number,
+  ): Promise<string | null> {
+    const url = URL.createObjectURL(file);
+    try {
+      return await new Promise<string | null>((resolve) => {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+        video.src = url;
+
+        const timeout = setTimeout(() => resolve(null), 4000);
+        video.onloadeddata = () => {
+          video.currentTime = Math.min(timestampSec, Math.max(0, (video.duration || 1) - 0.1));
+        };
+        video.onseeked = () => {
+          clearTimeout(timeout);
+          try {
+            const scale = Math.min(1, maxWidth / Math.max(1, video.videoWidth));
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(video.videoWidth * scale));
+            c.height = Math.max(1, Math.round(video.videoHeight * scale));
+            const ctx = c.getContext('2d');
+            ctx?.drawImage(video, 0, 0, c.width, c.height);
+            resolve(c.toDataURL('image/jpeg', 0.78));
+          } catch {
+            resolve(null);
+          }
+        };
+        video.onerror = () => {
+          clearTimeout(timeout);
+          resolve(null);
+        };
+      });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  private blobToDataUrl(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+}
