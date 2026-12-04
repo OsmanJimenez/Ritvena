@@ -1,9 +1,9 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
-import { SwUpdate } from '@angular/service-worker';
 import { AtralumeButton } from '@osmanjimenez/atralume/button';
 import { AtralumeIconButton } from '@osmanjimenez/atralume/icon-button';
 import { AtralumeIcon } from '@osmanjimenez/atralume/icon';
+import { PwaInstallService } from './core/pwa/pwa-install.service';
 import { ThemeService } from './core/theme/theme.service';
 import { RITVENA_TOOL_CATALOG } from './domain/operations/operation.models';
 import { WorkspaceStateService } from './infrastructure/storage/workspace-state.service';
@@ -37,13 +37,26 @@ import { WorkspaceStateService } from './infrastructure/storage/workspace-state.
         </nav>
 
         <div class="rv-topbar-actions">
-          @if (canInstallPwa()) {
+          @if (pwa.updateAvailable()) {
             <button
               atrButton
               appearance="outlined"
               size="small"
               type="button"
-              (click)="installPwa()"
+              (click)="pwa.applyUpdate()"
+            >
+              <atr-icon name="refresh"></atr-icon>
+              Actualizar
+            </button>
+          }
+
+          @if (pwa.canPromptInstall() && !pwa.isStandalone()) {
+            <button
+              atrButton
+              appearance="outlined"
+              size="small"
+              type="button"
+              (click)="pwa.promptInstall()"
             >
               <atr-icon name="download"></atr-icon>
               Instalar
@@ -251,46 +264,8 @@ import { WorkspaceStateService } from './infrastructure/storage/workspace-state.
 })
 export class AppComponent {
   readonly theme = inject(ThemeService);
+  readonly pwa = inject(PwaInstallService);
   private readonly workspace = inject(WorkspaceStateService);
-  private readonly swUpdate = inject(SwUpdate, { optional: true });
-
-  private deferredPrompt: { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> } | null = null;
-  readonly canInstallPwa = signal(false);
-
-  constructor() {
-    if (typeof window !== 'undefined') {
-      window.addEventListener('beforeinstallprompt', (event: Event) => {
-        event.preventDefault();
-        this.deferredPrompt = event as unknown as {
-          prompt: () => Promise<void>;
-          userChoice: Promise<{ outcome: string }>;
-        };
-        this.canInstallPwa.set(true);
-      });
-      window.addEventListener('appinstalled', () => {
-        this.deferredPrompt = null;
-        this.canInstallPwa.set(false);
-      });
-    }
-
-    if (this.swUpdate?.isEnabled) {
-      this.swUpdate.versionUpdates.subscribe((evt) => {
-        if (evt.type === 'VERSION_READY' && !this.workspace.isProcessing()) {
-          void this.swUpdate?.activateUpdate().then(() => window.location.reload());
-        }
-      });
-    }
-  }
-
-  async installPwa(): Promise<void> {
-    if (!this.deferredPrompt) {
-      return;
-    }
-    await this.deferredPrompt.prompt();
-    await this.deferredPrompt.userChoice;
-    this.deferredPrompt = null;
-    this.canInstallPwa.set(false);
-  }
 
   readonly tools = RITVENA_TOOL_CATALOG;
   readonly videoCount = computed(() => this.workspace.videoAssets().length);

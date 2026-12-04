@@ -1,5 +1,5 @@
 {
-  "id": "./",
+  "id": "/Ritvena/",
   "name": "Ritvena — Multimedia Automation Studio",
   "short_name": "Ritvena",
   "description": "Simplifica la edición. Automatiza la creación. Plataforma modular de edición y automatización multimedia 100 % local.",
@@ -7,8 +7,9 @@
   "background_color": "#0b0f14",
   "display": "standalone",
   "orientation": "any",
-  "scope": "./",
-  "start_url": "./",
+  "scope": "/Ritvena/",
+  "start_url": "/Ritvena/",
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "icons/icon-192.png",
@@ -27,12 +28,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    },
-    {
-      "src": "favicon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
     }
   ]
 }
