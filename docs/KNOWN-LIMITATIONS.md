@@ -2,22 +2,23 @@
 
 ## Estado actual
 
-### Implementado y verificado (pruebas unitarias + build producción)
-- Arquitectura modular Angular 22 + Atralume + Mediabunny + Web Audio + WaveSurfer + `@zip.js/zip.js`.
-- Pantalla principal con importación drag-and-drop y navegación responsive (barra inferior móvil).
-- Herramientas de Fase 1: **Cortar vídeo**, **Dividir automáticamente** (fijo, aleatorio reproducible con validación matemática, cantidad, marcas de tiempo y extracción), **Agregar música**, **Unir vídeos**, **Editar audio** y **Adaptar formato**.
-- Encadenamiento directo de resultados ("Seguir editando") sin reimportación manual.
-- Exportación individual, exportación en ZIP sin recomprimir (`level: 0`), cancelación de operaciones y detección de capacidades del navegador.
+### Implementado y verificado
+- Arquitectura modular Angular 22 + Atralume + Mediabunny (`1.66.5`) + Web Audio + WaveSurfer + `@zip.js/zip.js`.
+- Perfiles centralizados de exportación (**Máxima compatibilidad**, **Conservar original**, **Alta calidad**) con detección real de **VFR/CFR**, preservación de FPS fraccionarios NTSC (`23.976`, `29.97`, `59.94`), keyframes cada 2 s y MP4 convencional (`fastStart: 'in-memory'`).
+- Validación post-exportación transversal Niveles 1–3 (`MediaValidatorService`), recuperación automática acotada (1 intento) ante fallos de `stream-copy`, y registro diagnóstico local (`ExportLogService`).
+- Empaquetado ZIP incremental en `level: 0` con verificación automatizada SHA-256 byte a byte.
+- Herramientas de Fase 1: **Cortar vídeo**, **Dividir automáticamente**, **Agregar música**, **Unir vídeos**, **Editar audio** y **Adaptar formato**, totalmente responsive y PWA instalable.
 
 ### Planificado (Fases 2, 3 y 4)
 - Historial persistente con deshacer/rehacer multi-paso y recuperación de sesiones locales con OPFS + Dexie.
 - Cambio de velocidad y extracción periódica de fotogramas.
-- Recetas de automatización reutilizables y procesamiento por lotes con cola.
-- Análisis automatizado local (detección de silencios, cambios de escena y ritmo musical).
+- Recetas de automatización reutilizables y análisis automatizado local (silencios, escenas, ritmo).
+- Escritura directa a disco mediante `StreamTarget` / OPFS para archivos muy grandes (`> 500 MB`) y 4K sostenido en móvil.
 
 ## Limitaciones técnicas conocidas
 
-1. **Soporte de WebCodecs por navegador:** Safari/WebKit y algunos navegadores móviles antiguos pueden tener soporte parcial de `VideoEncoder` (especialmente H.264/AVC en ciertos dispositivos Android). Ritvena detecta los códecs reales mediante `getEncodableVideoCodecs()` y oculta formatos incompatibles.
-2. **Corte rápido vs preciso:** el modo sin recodificación (`fast-keyframe`) inicia en el fotograma clave más cercano del flujo original; para exactitud al fotograma se debe elegir el modo preciso (`precise-reencode`).
-3. **Archivos muy grandes (> 1 GB) y 4K en móvil:** actualmente la salida de `BufferTarget` mantiene el archivo final en memoria antes de guardarlo. En Fase 4 se migrará a `StreamTarget` / OPFS para exportación progresiva en disco.
-4. **Validación en dispositivos físicos:** las pruebas automatizadas cubren algoritmos y renderizado en Chromium Desktop/Mobile; la validación de rendimiento 4K y dispositivos iOS/Android reales se documentará tras pruebas dedicadas.
+1. **Validación manual en CapCut con material privado:** la causa raíz arquitectónica (edit lists `elst` en `fast-keyframe`, VFR sin normalizar y GOP de 5 s) fue corregida y cubierta por pruebas automatizadas, pero queda pendiente confirmar con el archivo original del usuario en CapCut Android/Escritorio.
+2. **Contenido HDR al recodificar:** WebCodecs en navegadores actuales puede convertir flujos HDR (PQ/HLG/BT.2020) a SDR al recodificar. Ritvena advierte explícitamente cuando detecta HDR y permite elegir «Conservar original» para preservar los paquetes sin recodificar.
+3. **Soporte de WebCodecs por navegador:** Safari/WebKit y algunos dispositivos Android antiguos pueden carecer de codificadores concretos (p. ej. AAC o H.264 de perfil alto). Ritvena negocia dinámicamente los códecs reales disponibles en cada dispositivo.
+4. **Archivos muy grandes (`> 500 MB`):** actualmente `BufferTarget` + `fastStart: 'in-memory'` mantiene el MP4 final en memoria antes de guardarlo; se migrará a escritura progresiva en OPFS en Fase 4.
+5. **FFmpeg/FFprobe nativos en este entorno local:** no están instalados en el PATH de la máquina local de desarrollo, por lo que la validación estructural/temporal automatizada se ejecuta con Mediabunny independiente y Web Crypto SHA-256; el workflow de CI en Linux puede incorporar `ffprobe` en futuras iteraciones.

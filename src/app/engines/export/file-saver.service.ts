@@ -114,6 +114,41 @@ export class FileSaverService {
   }
 
   /**
+   * Creates an incremental streaming ZIP writer (level 0, zero recompression) so multi-segment
+   * exports can add each finished segment and immediately release its Blob from memory (Section 17).
+   */
+  createStreamingZip(): {
+    addEntry: (filename: string, blob: Blob) => Promise<void>;
+    finalize: () => Promise<Blob>;
+    abort: () => Promise<void>;
+  } {
+    const zipWriter = new ZipWriter(new BlobWriter('application/zip'), {
+      bufferedWrite: false,
+    });
+    const usedNames = new Set<string>();
+
+    return {
+      addEntry: async (filename: string, blob: Blob) => {
+        if (blob.size === 0) {
+          throw new Error(`No se puede empaquetar "${filename}" porque está vacío (0 bytes).`);
+        }
+        let uniqueName = filename;
+        let suffix = 2;
+        while (usedNames.has(uniqueName)) {
+          uniqueName = filename.replace(/(\.[^.]+)?$/, `-${suffix}$1`);
+          suffix++;
+        }
+        usedNames.add(uniqueName);
+        await zipWriter.add(uniqueName, new BlobReader(blob), { level: 0 });
+      },
+      finalize: async () => zipWriter.close(),
+      abort: async () => {
+        await zipWriter.close().catch(() => undefined);
+      },
+    };
+  }
+
+  /**
    * Packages multiple exported media blobs into a level-0 (uncompressed store) ZIP
    * using @zip.js/zip.js streams to avoid wasting CPU/memory recompressing video/audio (CA-09).
    */

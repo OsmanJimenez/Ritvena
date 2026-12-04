@@ -723,33 +723,27 @@ export class SplitComponent {
         return;
       }
 
-      const items = await this.engine.splitSegments(
-        a,
-        selected,
-        this.precision(),
-        this.workspace.exportConfig(),
-        (p) => this.workspace.setProgress(p),
-        this.abortController.signal,
-      );
-
       if (this.exportMode() === 'zip') {
-        const zipBlob = await this.saver.packageAsZip(
-          items,
+        const zipResult = await this.engine.splitSegmentsToZip(
+          a,
+          selected,
+          this.precision(),
+          this.workspace.exportConfig(),
           (p) => this.workspace.setProgress(p),
           this.abortController.signal,
         );
-        const zipResult: ExportResultItem = {
-          filename: `${this.workspace.exportConfig().filenameBase}-fragmentos.zip`,
-          blob: zipBlob,
-          sizeBytes: zipBlob.size,
-          durationSec: selected.reduce((sum, s) => sum + s.duration, 0),
-          format: 'mp4',
-          strategy: this.plan()?.strategy ?? 'stream-copy',
-        };
         this.lastResult.set(zipResult);
         this.workspace.setProgress(null);
         await this.saver.saveBlob(zipResult.blob, zipResult.filename);
       } else {
+        const items = await this.engine.splitSegments(
+          a,
+          selected,
+          this.precision(),
+          this.workspace.exportConfig(),
+          (p) => this.workspace.setProgress(p),
+          this.abortController.signal,
+        );
         for (const item of items) {
           await this.saver.saveBlob(item.blob, item.filename);
         }

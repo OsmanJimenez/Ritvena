@@ -26,6 +26,7 @@ import {
   getFirstEncodableVideoCodec,
 } from 'mediabunny';
 import { CapabilitiesService } from '../../core/capabilities/capabilities.service';
+import { ExportLogService } from '../../core/diagnostics/export-log.service';
 import {
   ExportConfiguration,
   ExportQualityPreset,
@@ -35,6 +36,7 @@ import {
   MediaSegment,
   OutputContainerFormat,
   PrecisionMode,
+  ProcessingPlan,
   ProcessingProgress,
 } from '../../domain/media/media.models';
 import {
@@ -47,16 +49,26 @@ import {
 } from '../../domain/operations/operation.models';
 import { getVideoBitrateForPreset, planExportStrategy } from '../../domain/export/export-planner';
 import { AudioMixerEngine } from '../audio/audio-mixer.engine';
+import { FileSaverService } from '../export/file-saver.service';
+import { MediaValidatorService } from '../validation/media-validator.service';
 
 @Injectable({ providedIn: 'root' })
 export class MediabunnyEngine {
   private readonly capabilities = inject(CapabilitiesService);
   private readonly audioMixer = inject(AudioMixerEngine);
+  private readonly validator = inject(MediaValidatorService);
+  private readonly exportLog = inject(ExportLogService);
+  private readonly fileSaver = inject(FileSaverService);
 
   /**
    * RF-01: Inspects a local video or audio file using Mediabunny without loading it all into memory.
+   * Detects real VFR/CFR via computeFrameRateMetrics() and preserves fractional FPS.
    */
   async inspectFile(rawFile: File): Promise<MediaAsset> {
+    if (!rawFile || rawFile.size === 0) {
+      throw new Error('El archivo seleccionado está vacío (0 bytes).');
+    }
+
     // On mobile (Android content:// URIs), materializing files <= 80 MB into a stable in-memory File
     // prevents temporary content-provider expiration (NetworkError) during playback and export.
     let file = rawFile;
@@ -99,11 +111,22 @@ export class MediabunnyEngine {
           let isVariableFrameRate = false;
           let bitrate: number | null = null;
 
+          // Real VFR vs CFR detection from packet timestamps (Section 11)
+          try {
+            const fpsMetrics = await videoTrack.computeFrameRateMetrics({ targetPacketCount: 256 });
+            fps = Number.isFinite(fpsMetrics.bestGuessFrameRate)
+              ? Math.round(fpsMetrics.bestGuessFrameRate * 1000) / 1000
+              : null;
+            isVariableFrameRate = !fpsMetrics.frameRateIsConstant;
+          } catch {
+            // Fallback to average packet rate
+          }
+
           try {
             const metrics = await videoTrack.computePacketStats(120);
-            fps = Number.isFinite(metrics.averagePacketRate)
-              ? Math.round(metrics.averagePacketRate * 100) / 100
-              : null;
+            if (!fps && Number.isFinite(metrics.averagePacketRate)) {
+              fps = Math.round(metrics.averagePacketRate * 100) / 100;
+            }
             bitrate = Number.isFinite(metrics.averageBitrate)
               ? Math.round(metrics.averageBitrate)
               : null;
@@ -199,7 +222,6 @@ export class MediabunnyEngine {
         input.dispose();
       }
     } catch {
-      // Fallback to native HTML5 media element inspection (CA-11: resilient error handling)
       return this.inspectWithHtmlFallback(file, id, objectUrl);
     }
   }
@@ -252,7 +274,8 @@ export class MediabunnyEngine {
   }
 
   /**
-   * RF-02.1: Trim video (keep or remove range) with fast keyframe copy or precise WebCodecs transcode.
+   * RF-02.1: Trim video with profile-driven compatibility, Level 1-2 validation,
+   * and bounded 1-shot recovery from stream-copy to safe WebCodecs transcode.
    */
   async trimVideo(
     asset: MediaAsset,
@@ -262,7 +285,6 @@ export class MediabunnyEngine {
     signal?: AbortSignal,
   ): Promise<ExportResultItem> {
     if (params.mode === 'remove') {
-      // Stitch [0, start] + [end, duration]
       const clips: MergeClipItem[] = [];
       if (params.start > 0.1) {
         clips.push({ assetId: asset.id, startSec: 0, endSec: params.start });
@@ -289,20 +311,81 @@ export class MediabunnyEngine {
       return this.mergeVideos([asset], clips, exportConfig, onProgress, signal);
     }
 
-    const plan = planExportStrategy({
+    const startedAt = performance.now();
+    const initialPlan = planExportStrategy({
       operation: 'trim',
       assets: [asset],
       config: { ...exportConfig, precision: params.precision },
       capabilities: this.capabilities.capabilities(),
     });
 
+    try {
+      const result = await this.executeTrimWithPlan(
+        asset,
+        params,
+        exportConfig,
+        initialPlan,
+        onProgress,
+        signal,
+      );
+      this.recordLog('trim', asset, initialPlan, result, false, performance.now() - startedAt);
+      return result;
+    } catch (err) {
+      if ((err as DOMException)?.name === 'AbortError' || signal?.aborted) {
+        throw err;
+      }
+
+      // Bounded 1-shot recovery: if stream-copy failed (e.g., Mediabunny #511 GOP/timestamp error),
+      // retry once with safe WebCodecs transcode under compatibility profile (Section 19).
+      if (initialPlan.strategy === 'stream-copy' && this.capabilities.capabilities().webCodecs) {
+        onProgress?.({
+          phase: 'recovering',
+          determinate: false,
+          ratio: 0.05,
+          message: 'Ajustando compatibilidad del corte con WebCodecs…',
+        });
+
+        const fallbackPlan = planExportStrategy({
+          operation: 'trim',
+          assets: [asset],
+          config: {
+            ...exportConfig,
+            profile: 'compatibility',
+            precision: 'precise-reencode',
+          },
+          capabilities: this.capabilities.capabilities(),
+        });
+
+        const recovered = await this.executeTrimWithPlan(
+          asset,
+          { ...params, precision: 'precise-reencode' },
+          { ...exportConfig, profile: 'compatibility', precision: 'precise-reencode' },
+          fallbackPlan,
+          onProgress,
+          signal,
+        );
+        recovered.recoveredWithFallback = true;
+        this.recordLog('trim', asset, fallbackPlan, recovered, true, performance.now() - startedAt);
+        return recovered;
+      }
+
+      this.recordErrorLog('trim', asset, initialPlan, err, performance.now() - startedAt);
+      throw err;
+    }
+  }
+
+  private async executeTrimWithPlan(
+    asset: MediaAsset,
+    params: TrimOperationParams,
+    exportConfig: ExportConfiguration,
+    plan: ProcessingPlan,
+    onProgress?: (progress: ProcessingProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<ExportResultItem> {
     const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
     const target = new BufferTarget();
     const outFormat = this.createOutputFormat(plan.outputFormat);
-    const output = new Output({
-      format: outFormat,
-      target,
-    });
+    const output = new Output({ format: outFormat, target });
 
     try {
       onProgress?.({
@@ -312,7 +395,7 @@ export class MediabunnyEngine {
         message:
           plan.strategy === 'stream-copy'
             ? 'Preparando corte rápido sin recodificación…'
-            : 'Preparando corte preciso con WebCodecs…',
+            : 'Preparando exportación compatible con WebCodecs…',
       });
 
       const isStreamCopy = plan.strategy === 'stream-copy';
@@ -320,27 +403,27 @@ export class MediabunnyEngine {
       const bestAudioCodec =
         !asset.metadata.hasAudio || isStreamCopy ? undefined : await this.pickAudioCodec(outFormat);
 
-      const videoOpts = this.buildVideoOptions(exportConfig, isStreamCopy, bestVideoCodec);
+      const videoOpts = this.buildVideoOptions(exportConfig, plan, bestVideoCodec);
       const conversionOpts: ConversionOptions = {
         input,
         output,
         trim: { start: params.start, end: params.end },
-        copy: isStreamCopy ? {} : false,
+        copy: isStreamCopy ? { mode: 'preferred', boundaryPolicy: 'expand', shiftTolerance: 0 } : false,
         video: videoOpts,
         audio: !asset.metadata.hasAudio
           ? { discard: true }
           : isStreamCopy
             ? undefined
             : bestAudioCodec
-              ? { codec: bestAudioCodec }
-              : undefined,
+              ? { codec: bestAudioCodec, sampleRate: 48000 }
+              : { sampleRate: 48000 },
         showWarnings: false,
       };
 
       const conversion = await Conversion.init(conversionOpts);
       if (!conversion.isValid) {
         throw new Error(
-          'No se pudo inicializar el corte con la configuración actual. Prueba con el modo preciso o formato MP4/WebM.',
+          'No se pudo inicializar el corte con esta configuración en el dispositivo.',
         );
       }
 
@@ -353,7 +436,7 @@ export class MediabunnyEngine {
         onProgress?.({
           phase: 'processing',
           determinate: true,
-          ratio,
+          ratio: ratio * 0.92,
           message: `Procesando corte (${Math.round(ratio * 100)} %)…`,
         });
       };
@@ -361,22 +444,46 @@ export class MediabunnyEngine {
       await conversion.execute();
       signal?.removeEventListener('abort', abortHandler);
 
-      const buffer = target.buffer;
-      if (!buffer) {
-        throw new Error('No se generó ningún archivo de salida.');
+      if (signal?.aborted) {
+        throw new DOMException('Operación cancelada.', 'AbortError');
       }
 
-      const mime = this.getMimeForFormat(plan.outputFormat);
-      const blob = new Blob([buffer], { type: mime });
-      const filename = `${exportConfig.filenameBase}.${plan.outputFormat}`;
+      const buffer = target.buffer;
+      if (!buffer || buffer.byteLength === 0) {
+        throw new Error('No se generó ningún archivo de salida válido.');
+      }
+
+      const blob = new Blob([buffer], { type: this.getMimeForFormat(plan.outputFormat) });
+      const expectedDuration = Math.max(0.1, params.end - params.start);
+
+      onProgress?.({
+        phase: 'validating',
+        determinate: true,
+        ratio: 0.96,
+        message: 'Verificando integridad del archivo…',
+      });
+
+      const validation = await this.validator.validateBlob(blob, {
+        expectVideo: true,
+        expectAudio: asset.metadata.hasAudio,
+        expectedDurationSec: expectedDuration,
+        durationToleranceSec: isStreamCopy ? Math.max(4, expectedDuration * 0.4) : Math.max(0.8, expectedDuration * 0.1),
+      });
+
+      if (validation.status === 'invalid') {
+        throw new Error(
+          `El archivo generado no superó la verificación de integridad: ${validation.errors[0] ?? 'estructura inválida'}.`,
+        );
+      }
 
       return {
-        filename,
+        filename: `${exportConfig.filenameBase}.${plan.outputFormat}`,
         blob,
         sizeBytes: blob.size,
-        durationSec: Math.max(0, params.end - params.start),
+        durationSec: validation.detectedDurationSec ?? expectedDuration,
         format: plan.outputFormat,
         strategy: plan.strategy,
+        validation,
       };
     } finally {
       input.dispose();
@@ -384,7 +491,7 @@ export class MediabunnyEngine {
   }
 
   /**
-   * RF-02.2..RF-02.7: Splits a video into multiple segments sequentially to keep memory low (CA-09).
+   * RF-02.2..RF-02.7: Splits a video into multiple segments sequentially.
    */
   async splitSegments(
     asset: MediaAsset,
@@ -419,7 +526,7 @@ export class MediabunnyEngine {
         (inner) => {
           const overall = (i + inner.ratio) / selected.length;
           onProgress?.({
-            phase: 'processing',
+            phase: inner.phase === 'recovering' ? 'recovering' : 'processing',
             determinate: true,
             ratio: overall,
             currentItemIndex: i + 1,
@@ -436,6 +543,89 @@ export class MediabunnyEngine {
   }
 
   /**
+   * Memory-efficient incremental ZIP split: streams each validated segment straight into
+   * ZipWriter (level 0) and releases its Blob reference before starting the next segment (Section 17).
+   */
+  async splitSegmentsToZip(
+    asset: MediaAsset,
+    segments: MediaSegment[],
+    precision: PrecisionMode,
+    exportConfig: ExportConfiguration,
+    onProgress?: (progress: ProcessingProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<ExportResultItem> {
+    const selected = segments.filter((s) => s.selected);
+    if (selected.length === 0) {
+      throw new Error('Selecciona al menos un fragmento para exportar.');
+    }
+
+    const zipSession = this.fileSaver.createStreamingZip();
+    let totalDuration = 0;
+    let lastStrategy: ExportResultItem['strategy'] = 'webcodecs-transcode';
+
+    try {
+      for (let i = 0; i < selected.length; i++) {
+        if (signal?.aborted) {
+          throw new DOMException('División cancelada por el usuario.', 'AbortError');
+        }
+        const seg = selected[i];
+        const padIdx = String(i + 1).padStart(2, '0');
+        const segConfig: ExportConfiguration = {
+          ...exportConfig,
+          precision,
+          filenameBase: `${exportConfig.filenameBase}-parte-${padIdx}`,
+        };
+
+        const item = await this.trimVideo(
+          asset,
+          { mode: 'keep', start: seg.start, end: seg.end, precision },
+          segConfig,
+          (inner) => {
+            const overall = ((i + inner.ratio) / selected.length) * 0.95;
+            onProgress?.({
+              phase: inner.phase === 'recovering' ? 'recovering' : 'processing',
+              determinate: true,
+              ratio: overall,
+              currentItemIndex: i + 1,
+              totalItems: selected.length,
+              message: `Fragmento ${i + 1} de ${selected.length} (${Math.round(overall * 100)} %)…`,
+            });
+          },
+          signal,
+        );
+
+        await zipSession.addEntry(item.filename, item.blob);
+        totalDuration += item.durationSec;
+        lastStrategy = item.strategy;
+      }
+
+      onProgress?.({
+        phase: 'packaging',
+        determinate: true,
+        ratio: 0.98,
+        message: 'Finalizando archivo ZIP…',
+      });
+
+      const zipBlob = await zipSession.finalize();
+      if (zipBlob.size === 0) {
+        throw new Error('El archivo ZIP generado está vacío.');
+      }
+
+      return {
+        filename: `${exportConfig.filenameBase}-fragmentos.zip`,
+        blob: zipBlob,
+        sizeBytes: zipBlob.size,
+        durationSec: totalDuration,
+        format: exportConfig.format,
+        strategy: lastStrategy,
+      };
+    } catch (err) {
+      await zipSession.abort();
+      throw err;
+    }
+  }
+
+  /**
    * RF-03: Adds/mixes music into a video.
    * Uses Mediabunny composable output + AudioBufferSource to preserve original video stream
    * without re-encoding whenever compatible (CA-05, CA-06, CA-07).
@@ -448,6 +638,7 @@ export class MediabunnyEngine {
     onProgress?: (progress: ProcessingProgress) => void,
     signal?: AbortSignal,
   ): Promise<ExportResultItem> {
+    const startedAt = performance.now();
     const plan = planExportStrategy({
       operation: 'music',
       assets: [videoAsset, audioAsset],
@@ -481,10 +672,7 @@ export class MediabunnyEngine {
     const input = new Input({ source: new BlobSource(videoAsset.file), formats: ALL_FORMATS });
     const target = new BufferTarget();
     const outFormat = this.createOutputFormat(plan.outputFormat);
-    const output = new Output({
-      format: outFormat,
-      target,
-    });
+    const output = new Output({ format: outFormat, target });
 
     try {
       const copyVideo = plan.videoAction === 'copy';
@@ -494,7 +682,7 @@ export class MediabunnyEngine {
         output,
         composable: true,
         copy: copyVideo ? {} : false,
-        video: this.buildVideoOptions(exportConfig, copyVideo, bestVideoCodec),
+        video: this.buildVideoOptions(exportConfig, plan, bestVideoCodec),
         audio: { discard: true },
         showWarnings: false,
       });
@@ -503,7 +691,8 @@ export class MediabunnyEngine {
         throw new Error('No se pudo preparar la pista de vídeo para combinar con la música.');
       }
 
-      const audioCodec = (await this.pickAudioCodec(outFormat)) ?? (plan.outputFormat === 'webm' ? 'opus' : 'aac');
+      const audioCodec =
+        (await this.pickAudioCodec(outFormat)) ?? (plan.outputFormat === 'webm' ? 'opus' : 'aac');
       const audioSource = new AudioBufferSource({
         codec: audioCodec,
         bitrate: (exportConfig.audioBitrateKbps ?? 192) * 1000,
@@ -540,26 +729,52 @@ export class MediabunnyEngine {
       onProgress?.({
         phase: 'packaging',
         determinate: true,
-        ratio: 0.95,
+        ratio: 0.92,
         message: 'Finalizando archivo multimedia…',
       });
 
       await output.finalize();
 
       const buffer = target.buffer;
-      if (!buffer) {
+      if (!buffer || buffer.byteLength === 0) {
         throw new Error('No se pudo generar el archivo con música.');
       }
 
       const blob = new Blob([buffer], { type: this.getMimeForFormat(plan.outputFormat) });
-      return {
+
+      onProgress?.({
+        phase: 'validating',
+        determinate: true,
+        ratio: 0.96,
+        message: 'Verificando integridad del archivo…',
+      });
+
+      const validation = await this.validator.validateBlob(blob, {
+        expectVideo: true,
+        expectAudio: true,
+        expectedDurationSec: videoAsset.metadata.duration,
+      });
+
+      if (validation.status === 'invalid') {
+        throw new Error(
+          `El vídeo con música no superó la validación: ${validation.errors[0] ?? 'archivo inválido'}.`,
+        );
+      }
+
+      const result: ExportResultItem = {
         filename: `${exportConfig.filenameBase}-musica.${plan.outputFormat}`,
         blob,
         sizeBytes: blob.size,
-        durationSec: videoAsset.metadata.duration,
+        durationSec: validation.detectedDurationSec ?? videoAsset.metadata.duration,
         format: plan.outputFormat,
         strategy: plan.strategy,
+        validation,
       };
+      this.recordLog('music', videoAsset, plan, result, false, performance.now() - startedAt);
+      return result;
+    } catch (err) {
+      this.recordErrorLog('music', videoAsset, plan, err, performance.now() - startedAt);
+      throw err;
     } finally {
       input.dispose();
     }
@@ -586,17 +801,17 @@ export class MediabunnyEngine {
 
       const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
       const target = new BufferTarget();
-      const output = new Output({
-        format: this.createOutputFormat(plan.outputFormat),
-        target,
-      });
+      const outFormat = this.createOutputFormat(plan.outputFormat);
+      const output = new Output({ format: outFormat, target });
 
       try {
+        const bestVideoCodec =
+          plan.strategy === 'stream-copy' ? undefined : await this.pickVideoCodec(outFormat);
         const conversion = await Conversion.init({
           input,
           output,
           copy: plan.strategy === 'stream-copy' ? {} : false,
-          video: this.buildVideoOptions(exportConfig, plan.strategy === 'stream-copy'),
+          video: this.buildVideoOptions(exportConfig, plan, bestVideoCodec),
           audio: { discard: true },
           showWarnings: false,
         });
@@ -606,7 +821,7 @@ export class MediabunnyEngine {
           onProgress?.({
             phase: 'processing',
             determinate: true,
-            ratio,
+            ratio: ratio * 0.92,
             message: `Eliminando audio (${Math.round(ratio * 100)} %)…`,
           });
         };
@@ -614,13 +829,19 @@ export class MediabunnyEngine {
         signal?.removeEventListener('abort', abortHandler);
 
         const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(plan.outputFormat) });
+        const validation = await this.validator.validateBlob(blob, {
+          expectVideo: true,
+          expectAudio: false,
+          expectedDurationSec: asset.metadata.duration,
+        });
         return {
           filename: `${exportConfig.filenameBase}-sin-audio.${plan.outputFormat}`,
           blob,
           sizeBytes: blob.size,
-          durationSec: asset.metadata.duration,
+          durationSec: validation.detectedDurationSec ?? asset.metadata.duration,
           format: plan.outputFormat,
           strategy: plan.strategy,
+          validation,
         };
       } finally {
         input.dispose();
@@ -628,20 +849,23 @@ export class MediabunnyEngine {
     }
 
     if (params.action === 'extract-audio') {
-      const audioFormat: OutputContainerFormat =
-        exportConfig.format === 'wav' ? 'wav' : 'm4a';
+      const audioFormat: OutputContainerFormat = exportConfig.format === 'wav' ? 'wav' : 'm4a';
       const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
       const target = new BufferTarget();
-      const output = new Output({
-        format: audioFormat === 'wav' ? new WavOutputFormat() : new Mp4OutputFormat(),
-        target,
-      });
+      const outFormat =
+        audioFormat === 'wav'
+          ? new WavOutputFormat()
+          : new Mp4OutputFormat({ fastStart: 'in-memory' });
+      const output = new Output({ format: outFormat, target });
+
       try {
+        const bestAudioCodec =
+          audioFormat === 'wav' ? undefined : await this.pickAudioCodec(outFormat);
         const conversion = await Conversion.init({
           input,
           output,
           video: { discard: true },
-          audio: audioFormat === 'wav' ? {} : { codec: 'aac' },
+          audio: audioFormat === 'wav' ? {} : bestAudioCodec ? { codec: bestAudioCodec } : {},
           showWarnings: false,
         });
         const abortHandler = () => void conversion.cancel();
@@ -650,7 +874,7 @@ export class MediabunnyEngine {
           onProgress?.({
             phase: 'processing',
             determinate: true,
-            ratio,
+            ratio: ratio * 0.92,
             message: `Extrayendo audio (${Math.round(ratio * 100)} %)…`,
           });
         };
@@ -660,13 +884,19 @@ export class MediabunnyEngine {
         const blob = new Blob([target.buffer!], {
           type: audioFormat === 'wav' ? 'audio/wav' : 'audio/mp4',
         });
+        const validation = await this.validator.validateBlob(blob, {
+          expectVideo: false,
+          expectAudio: true,
+          expectedDurationSec: asset.metadata.duration,
+        });
         return {
           filename: `${exportConfig.filenameBase}-audio.${audioFormat}`,
           blob,
           sizeBytes: blob.size,
-          durationSec: asset.metadata.duration,
+          durationSec: validation.detectedDurationSec ?? asset.metadata.duration,
           format: audioFormat,
           strategy: 'webcodecs-transcode',
+          validation,
         };
       } finally {
         input.dispose();
@@ -684,7 +914,8 @@ export class MediabunnyEngine {
     const format: OutputContainerFormat = exportConfig.format === 'webm' ? 'webm' : 'mp4';
     const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
     const target = new BufferTarget();
-    const output = new Output({ format: this.createOutputFormat(format), target });
+    const outFormat = this.createOutputFormat(format);
+    const output = new Output({ format: outFormat, target });
 
     try {
       const videoConversion = await Conversion.init({
@@ -695,8 +926,10 @@ export class MediabunnyEngine {
         audio: { discard: true },
         showWarnings: false,
       });
+      const audioCodec =
+        (await this.pickAudioCodec(outFormat)) ?? (format === 'webm' ? 'opus' : 'aac');
       const audioSource = new AudioBufferSource({
-        codec: format === 'webm' ? 'opus' : 'aac',
+        codec: audioCodec,
         bitrate: 192_000,
       });
       output.addAudioTrack(audioSource);
@@ -705,7 +938,7 @@ export class MediabunnyEngine {
         onProgress?.({
           phase: 'processing',
           determinate: true,
-          ratio: 0.2 + ratio * 0.75,
+          ratio: 0.2 + ratio * 0.72,
           message: `Aplicando volumen (${Math.round(ratio * 100)} %)…`,
         });
       };
@@ -721,13 +954,19 @@ export class MediabunnyEngine {
       await output.finalize();
 
       const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(format) });
+      const validation = await this.validator.validateBlob(blob, {
+        expectVideo: true,
+        expectAudio: true,
+        expectedDurationSec: asset.metadata.duration,
+      });
       return {
         filename: `${exportConfig.filenameBase}-volumen.${format}`,
         blob,
         sizeBytes: blob.size,
-        durationSec: asset.metadata.duration,
+        durationSec: validation.detectedDurationSec ?? asset.metadata.duration,
         format,
         strategy: 'selective-reencode',
+        validation,
       };
     } finally {
       input.dispose();
@@ -736,6 +975,7 @@ export class MediabunnyEngine {
 
   /**
    * RF-04: Merges multiple video clips into a single valid MP4 or WebM file (CA-08).
+   * Enforces 2s GOP keyframes, explicit keyframes at every clip boundary, and monotonic timestamps.
    */
   async mergeVideos(
     assets: MediaAsset[],
@@ -748,6 +988,7 @@ export class MediabunnyEngine {
       throw new Error('Agrega al menos un vídeo para unir.');
     }
 
+    const startedAt = performance.now();
     const assetMap = new Map(assets.map((a) => [a.id, a]));
     const resolvedClips = clips
       .map((c) => ({ clip: c, asset: assetMap.get(c.assetId) }))
@@ -757,6 +998,13 @@ export class MediabunnyEngine {
       throw new Error('No se encontraron los archivos seleccionados para unir.');
     }
 
+    const plan = planExportStrategy({
+      operation: 'merge',
+      assets: resolvedClips.map((r) => r.asset),
+      config: exportConfig,
+      capabilities: this.capabilities.capabilities(),
+    });
+
     const firstVideo = resolvedClips[0].asset.metadata.video;
     const { width, height } = this.resolveTargetDimensions(
       firstVideo?.displayWidth ?? 1280,
@@ -764,12 +1012,11 @@ export class MediabunnyEngine {
       exportConfig.resolution,
     );
 
-    const outFormat: OutputContainerFormat = exportConfig.format === 'webm' ? 'webm' : 'mp4';
+    const outFormatKey: OutputContainerFormat =
+      plan.outputFormat === 'webm' ? 'webm' : 'mp4';
+    const outFormat = this.createOutputFormat(outFormatKey);
     const target = new BufferTarget();
-    const output = new Output({
-      format: this.createOutputFormat(outFormat),
-      target,
-    });
+    const output = new Output({ format: outFormat, target });
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -779,9 +1026,12 @@ export class MediabunnyEngine {
       throw new Error('No se pudo inicializar el contexto gráfico Canvas 2D.');
     }
 
+    const bestVideoCodec =
+      (await this.pickVideoCodec(outFormat)) ?? (outFormatKey === 'webm' ? 'vp9' : 'avc');
     const videoSource = new CanvasSource(canvas, {
-      codec: outFormat === 'webm' ? 'vp9' : 'avc',
+      codec: bestVideoCodec,
       bitrate: getVideoBitrateForPreset(exportConfig.preset, height),
+      keyFrameInterval: plan.keyFrameIntervalSec,
     });
     output.addVideoTrack(videoSource);
 
@@ -802,8 +1052,10 @@ export class MediabunnyEngine {
 
     let audioSource: AudioBufferSource | null = null;
     if (mergedAudio) {
+      const bestAudioCodec =
+        (await this.pickAudioCodec(outFormat)) ?? (outFormatKey === 'webm' ? 'opus' : 'aac');
       audioSource = new AudioBufferSource({
-        codec: outFormat === 'webm' ? 'opus' : 'aac',
+        codec: bestAudioCodec,
         bitrate: 192_000,
       });
       output.addAudioTrack(audioSource);
@@ -816,90 +1068,125 @@ export class MediabunnyEngine {
       0,
     );
     let timelineOffset = 0;
+    let lastEmittedTs = -1;
 
-    for (let i = 0; i < resolvedClips.length; i++) {
-      if (signal?.aborted) {
-        throw new DOMException('Unión cancelada por el usuario.', 'AbortError');
-      }
-      const { clip, asset } = resolvedClips[i];
-      const clipDuration = Math.max(0.05, clip.endSec - clip.startSec);
-      const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
-
-      try {
-        const videoTrack = await input.getPrimaryVideoTrack();
-        if (!videoTrack) {
-          timelineOffset += clipDuration;
-          continue;
+    try {
+      for (let i = 0; i < resolvedClips.length; i++) {
+        if (signal?.aborted) {
+          throw new DOMException('Unión cancelada por el usuario.', 'AbortError');
         }
-        const sink = new VideoSampleSink(videoTrack);
-        for await (const sample of sink.samples(clip.startSec, clip.endSec)) {
-          if (signal?.aborted) {
-            sample.close();
-            throw new DOMException('Unión cancelada por el usuario.', 'AbortError');
+        const { clip, asset } = resolvedClips[i];
+        const clipDuration = Math.max(0.05, clip.endSec - clip.startSec);
+        const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
+
+        try {
+          const videoTrack = await input.getPrimaryVideoTrack();
+          if (!videoTrack) {
+            timelineOffset += clipDuration;
+            continue;
           }
-          const relativeTs = Math.max(0, sample.timestamp - clip.startSec);
-          const outTs = timelineOffset + relativeTs;
-          const dur = Math.max(1 / 60, sample.duration || 1 / 30);
+          const sink = new VideoSampleSink(videoTrack);
+          let isFirstFrameOfClip = true;
 
-          // Draw sample fitted into target canvas preserving aspect ratio
-          ctx.fillStyle = '#000000';
-          ctx.fillRect(0, 0, width, height);
-          const scale = Math.min(width / sample.displayWidth, height / sample.displayHeight);
-          const drawW = sample.displayWidth * scale;
-          const drawH = sample.displayHeight * scale;
-          const dx = (width - drawW) / 2;
-          const dy = (height - drawH) / 2;
-          sample.draw(ctx, dx, dy, drawW, drawH);
-          sample.close();
+          for await (const sample of sink.samples(clip.startSec, clip.endSec)) {
+            if (signal?.aborted) {
+              sample.close();
+              throw new DOMException('Unión cancelada por el usuario.', 'AbortError');
+            }
+            const relativeTs = Math.max(0, sample.timestamp - clip.startSec);
+            let outTs = timelineOffset + relativeTs;
+            if (outTs <= lastEmittedTs) {
+              outTs = lastEmittedTs + 1 / 120;
+            }
+            const dur = Math.max(1 / 120, sample.duration || 1 / 30);
 
-          await videoSource.add(outTs, dur);
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, width, height);
+            const scale = Math.min(width / sample.displayWidth, height / sample.displayHeight);
+            const drawW = sample.displayWidth * scale;
+            const drawH = sample.displayHeight * scale;
+            const dx = (width - drawW) / 2;
+            const dy = (height - drawH) / 2;
+            sample.draw(ctx, dx, dy, drawW, drawH);
+            sample.close();
 
-          const ratio = Math.min(0.92, 0.1 + (outTs / Math.max(0.1, totalDuration)) * 0.82);
-          onProgress?.({
-            phase: 'processing',
-            determinate: true,
-            ratio,
-            currentItemIndex: i + 1,
-            totalItems: resolvedClips.length,
-            message: `Uniendo clip ${i + 1} de ${resolvedClips.length} (${Math.round(ratio * 100)} %)…`,
-          });
+            await videoSource.add(outTs, dur, isFirstFrameOfClip ? { keyFrame: true } : undefined);
+            lastEmittedTs = outTs;
+            isFirstFrameOfClip = false;
+
+            const ratio = Math.min(0.9, 0.1 + (outTs / Math.max(0.1, totalDuration)) * 0.8);
+            onProgress?.({
+              phase: 'processing',
+              determinate: true,
+              ratio,
+              currentItemIndex: i + 1,
+              totalItems: resolvedClips.length,
+              message: `Uniendo clip ${i + 1} de ${resolvedClips.length} (${Math.round(ratio * 100)} %)…`,
+            });
+          }
+        } finally {
+          input.dispose();
         }
-      } finally {
-        input.dispose();
+
+        timelineOffset += clipDuration;
       }
 
-      timelineOffset += clipDuration;
+      videoSource.close();
+
+      if (audioSource && mergedAudio) {
+        await audioSource.add(mergedAudio);
+        audioSource.close();
+      }
+
+      onProgress?.({
+        phase: 'packaging',
+        determinate: true,
+        ratio: 0.93,
+        message: 'Finalizando vídeo unido…',
+      });
+
+      await output.finalize();
+
+      const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(outFormatKey) });
+
+      onProgress?.({
+        phase: 'validating',
+        determinate: true,
+        ratio: 0.97,
+        message: 'Verificando integridad del vídeo unido…',
+      });
+
+      const validation = await this.validator.validateBlob(blob, {
+        expectVideo: true,
+        expectAudio: Boolean(mergedAudio),
+        expectedDurationSec: totalDuration,
+      });
+
+      if (validation.status === 'invalid') {
+        throw new Error(
+          `El vídeo unido no superó la verificación: ${validation.errors[0] ?? 'estructura inválida'}.`,
+        );
+      }
+
+      const result: ExportResultItem = {
+        filename: `${exportConfig.filenameBase}-unido.${outFormatKey}`,
+        blob,
+        sizeBytes: blob.size,
+        durationSec: validation.detectedDurationSec ?? totalDuration,
+        format: outFormatKey,
+        strategy: 'webcodecs-transcode',
+        validation,
+      };
+      this.recordLog('merge', resolvedClips[0].asset, plan, result, false, performance.now() - startedAt);
+      return result;
+    } catch (err) {
+      this.recordErrorLog('merge', resolvedClips[0].asset, plan, err, performance.now() - startedAt);
+      throw err;
     }
-
-    videoSource.close();
-
-    if (audioSource && mergedAudio) {
-      await audioSource.add(mergedAudio);
-      audioSource.close();
-    }
-
-    onProgress?.({
-      phase: 'packaging',
-      determinate: true,
-      ratio: 0.96,
-      message: 'Finalizando vídeo unido…',
-    });
-
-    await output.finalize();
-
-    const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(outFormat) });
-    return {
-      filename: `${exportConfig.filenameBase}-unido.${outFormat}`,
-      blob,
-      sizeBytes: blob.size,
-      durationSec: totalDuration,
-      format: outFormat,
-      strategy: 'webcodecs-transcode',
-    };
   }
 
   /**
-   * RF-05: Adapts aspect ratio and framing (fit, fill, blur-bg, solid-bg) with scale & X/Y offset.
+   * RF-05: Adapts aspect ratio and framing with 2s GOP keyframes and post-export validation.
    */
   async resizeVideo(
     asset: MediaAsset,
@@ -908,17 +1195,24 @@ export class MediabunnyEngine {
     onProgress?: (progress: ProcessingProgress) => void,
     signal?: AbortSignal,
   ): Promise<ExportResultItem> {
+    const startedAt = performance.now();
+    const plan = planExportStrategy({
+      operation: 'resize',
+      assets: [asset],
+      config: exportConfig,
+      capabilities: this.capabilities.capabilities(),
+      requiresVisualTransform: true,
+    });
+
     const srcW = asset.metadata.video?.displayWidth ?? 1280;
     const srcH = asset.metadata.video?.displayHeight ?? 720;
     const { width, height } = this.computeAspectDimensions(srcW, srcH, params.aspectRatio);
 
-    const outFormat: OutputContainerFormat = exportConfig.format === 'webm' ? 'webm' : 'mp4';
+    const outFormatKey: OutputContainerFormat = plan.outputFormat === 'webm' ? 'webm' : 'mp4';
+    const outFormat = this.createOutputFormat(outFormatKey);
     const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
     const target = new BufferTarget();
-    const output = new Output({
-      format: this.createOutputFormat(outFormat),
-      target,
-    });
+    const output = new Output({ format: outFormat, target });
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -930,13 +1224,17 @@ export class MediabunnyEngine {
     }
 
     try {
+      const bestVideoCodec =
+        (await this.pickVideoCodec(outFormat)) ?? (outFormatKey === 'webm' ? 'vp9' : 'avc');
       const conversion = await Conversion.init({
         input,
         output,
         copy: false,
         video: {
-          codec: outFormat === 'webm' ? 'vp9' : 'avc',
+          codec: bestVideoCodec,
           bitrate: getVideoBitrateForPreset(exportConfig.preset, Math.max(width, height)),
+          keyFrameInterval: plan.keyFrameIntervalSec,
+          frameRate: plan.targetFps,
           processedWidth: width,
           processedHeight: height,
           process: (sample) => {
@@ -947,7 +1245,8 @@ export class MediabunnyEngine {
               ctx.fillStyle = params.framing === 'solid-bg' ? params.backgroundColor : '#000000';
               ctx.fillRect(0, 0, width, height);
             } else if (params.framing === 'blur-bg') {
-              const bgScale = Math.max(width / sample.displayWidth, height / sample.displayHeight) * 1.08;
+              const bgScale =
+                Math.max(width / sample.displayWidth, height / sample.displayHeight) * 1.08;
               const bgW = sample.displayWidth * bgScale;
               const bgH = sample.displayHeight * bgScale;
               ctx.filter = 'blur(26px) brightness(0.65)';
@@ -981,7 +1280,7 @@ export class MediabunnyEngine {
         onProgress?.({
           phase: 'processing',
           determinate: true,
-          ratio,
+          ratio: ratio * 0.92,
           message: `Adaptando formato ${params.aspectRatio} (${Math.round(ratio * 100)} %)…`,
         });
       };
@@ -989,15 +1288,41 @@ export class MediabunnyEngine {
       await conversion.execute();
       signal?.removeEventListener('abort', abortHandler);
 
-      const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(outFormat) });
-      return {
-        filename: `${exportConfig.filenameBase}-${params.aspectRatio.replace(':', 'x')}.${outFormat}`,
+      const blob = new Blob([target.buffer!], { type: this.getMimeForFormat(outFormatKey) });
+
+      onProgress?.({
+        phase: 'validating',
+        determinate: true,
+        ratio: 0.96,
+        message: 'Verificando integridad del archivo…',
+      });
+
+      const validation = await this.validator.validateBlob(blob, {
+        expectVideo: true,
+        expectAudio: asset.metadata.hasAudio,
+        expectedDurationSec: asset.metadata.duration,
+      });
+
+      if (validation.status === 'invalid') {
+        throw new Error(
+          `El archivo adaptado no superó la validación: ${validation.errors[0] ?? 'estructura inválida'}.`,
+        );
+      }
+
+      const result: ExportResultItem = {
+        filename: `${exportConfig.filenameBase}-${params.aspectRatio.replace(':', 'x')}.${outFormatKey}`,
         blob,
         sizeBytes: blob.size,
-        durationSec: asset.metadata.duration,
-        format: outFormat,
+        durationSec: validation.detectedDurationSec ?? asset.metadata.duration,
+        format: outFormatKey,
         strategy: 'webcodecs-transcode',
+        validation,
       };
+      this.recordLog('resize', asset, plan, result, false, performance.now() - startedAt);
+      return result;
+    } catch (err) {
+      this.recordErrorLog('resize', asset, plan, err, performance.now() - startedAt);
+      throw err;
     } finally {
       input.dispose();
     }
@@ -1012,6 +1337,7 @@ export class MediabunnyEngine {
       case 'm4a':
       case 'mp4':
       default:
+        // Conventional MP4 with moov box at start (never fragmented for NLE compatibility)
         return new Mp4OutputFormat({ fastStart: 'in-memory' });
     }
   }
@@ -1050,18 +1376,19 @@ export class MediabunnyEngine {
 
   private buildVideoOptions(
     config: ExportConfiguration,
-    isStreamCopy: boolean,
+    plan: ProcessingPlan,
     codec?: VideoCodec,
   ) {
-    if (isStreamCopy) {
+    if (plan.videoAction === 'copy') {
       return undefined;
     }
     const targetHeight = this.resolutionToHeight(config.resolution);
     const quality = this.presetToQuality(config.preset);
     return {
-      codec: codec ?? (config.format === 'webm' ? ('vp9' as const) : ('avc' as const)),
+      codec: codec ?? (plan.outputFormat === 'webm' ? ('vp9' as const) : ('avc' as const)),
       height: targetHeight,
-      frameRate: config.fps === 'original' ? undefined : config.fps,
+      frameRate: plan.targetFps,
+      keyFrameInterval: plan.keyFrameIntervalSec,
       bitrate: quality,
     };
   }
@@ -1132,14 +1459,79 @@ export class MediabunnyEngine {
     return rounded % 2 === 0 ? rounded : rounded + 1;
   }
 
+  private recordLog(
+    operation: string,
+    asset: MediaAsset,
+    plan: ProcessingPlan,
+    result: ExportResultItem,
+    recovered: boolean,
+    durationMs: number,
+  ): void {
+    const v = asset.metadata.video;
+    this.exportLog.record({
+      operation,
+      engine: 'mediabunny@1.66.5',
+      profile: plan.profile,
+      strategy: result.strategy,
+      outputFormat: result.format,
+      inputSummary: {
+        container: asset.metadata.container,
+        durationSec: Math.round(asset.metadata.duration * 100) / 100,
+        resolution: v ? `${v.displayWidth}x${v.displayHeight}` : 'audio-only',
+        fps: v?.fps ?? null,
+        isVfr: Boolean(v?.isVariableFrameRate),
+        isHdr: Boolean(v?.isHdr),
+        videoCodec: v?.codec ?? null,
+        audioCodec: asset.metadata.audio?.codec ?? null,
+      },
+      recoveredWithFallback: recovered,
+      validationStatus: result.validation?.status ?? 'not-run',
+      durationMs: Math.round(durationMs),
+      outputBytes: result.sizeBytes,
+      warnings: [...plan.warnings, ...(result.validation?.warnings ?? [])],
+    });
+  }
+
+  private recordErrorLog(
+    operation: string,
+    asset: MediaAsset,
+    plan: ProcessingPlan,
+    err: unknown,
+    durationMs: number,
+  ): void {
+    const v = asset.metadata.video;
+    this.exportLog.record({
+      operation,
+      engine: 'mediabunny@1.66.5',
+      profile: plan.profile,
+      strategy: plan.strategy,
+      outputFormat: plan.outputFormat,
+      inputSummary: {
+        container: asset.metadata.container,
+        durationSec: Math.round(asset.metadata.duration * 100) / 100,
+        resolution: v ? `${v.displayWidth}x${v.displayHeight}` : 'audio-only',
+        fps: v?.fps ?? null,
+        isVfr: Boolean(v?.isVariableFrameRate),
+        isHdr: Boolean(v?.isHdr),
+        videoCodec: v?.codec ?? null,
+        audioCodec: asset.metadata.audio?.codec ?? null,
+      },
+      recoveredWithFallback: false,
+      validationStatus: 'invalid',
+      durationMs: Math.round(durationMs),
+      outputBytes: 0,
+      warnings: plan.warnings,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
+  }
+
   private async inspectWithHtmlFallback(
     file: File,
     id: string,
     objectUrl: string,
   ): Promise<MediaAsset> {
     const isAudio =
-      file.type.startsWith('audio/') ||
-      /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test(file.name);
+      file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test(file.name);
 
     return new Promise((resolve, reject) => {
       const el = document.createElement(isAudio ? 'audio' : 'video');
@@ -1171,7 +1563,11 @@ export class MediabunnyEngine {
           });
         } else {
           const v = el as HTMLVideoElement;
-          const thumb = await this.generateThumbnailHtmlFallback(file, Math.min(1, duration * 0.15), 320);
+          const thumb = await this.generateThumbnailHtmlFallback(
+            file,
+            Math.min(1, duration * 0.15),
+            320,
+          );
           resolve({
             id,
             name: file.name,

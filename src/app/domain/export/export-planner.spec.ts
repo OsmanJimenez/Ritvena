@@ -57,7 +57,8 @@ function makeAsset(overrides: Partial<MediaAsset['metadata']['video']> = {}): Me
   };
 }
 
-const baseConfig: ExportConfiguration = {
+const preserveConfig: ExportConfiguration = {
+  profile: 'preserve',
   preset: 'preserve',
   format: 'mp4',
   precision: 'fast-keyframe',
@@ -66,40 +67,65 @@ const baseConfig: ExportConfiguration = {
   filenameBase: 'out',
 };
 
-describe('export planner', () => {
-  it('chooses stream-copy for fast-keyframe trim with compatible codec', () => {
+const compatConfig: ExportConfiguration = {
+  profile: 'compatibility',
+  preset: 'high',
+  format: 'mp4',
+  precision: 'precise-reencode',
+  resolution: 'original',
+  fps: 'original',
+  filenameBase: 'out',
+};
+
+describe('export planner & compatibility profiles', () => {
+  it('chooses stream-copy for fast-keyframe trim under preserve profile', () => {
     const plan = planExportStrategy({
       operation: 'trim',
       assets: [makeAsset()],
-      config: baseConfig,
+      config: preserveConfig,
       capabilities: mockCaps,
     });
     expect(plan.strategy).toBe('stream-copy');
     expect(plan.isLosslessVideo).toBe(true);
+    expect(plan.avoidEditLists).toBe(false);
   });
 
-  it('chooses webcodecs-transcode for precise trim', () => {
+  it('avoids edit lists and sets 2s GOP keyframes under compatibility profile (CapCut)', () => {
     const plan = planExportStrategy({
       operation: 'trim',
-      assets: [makeAsset()],
-      config: { ...baseConfig, precision: 'precise-reencode' },
+      assets: [makeAsset({ isVariableFrameRate: true, fps: 29.97 })],
+      config: compatConfig,
       capabilities: mockCaps,
     });
     expect(plan.strategy).toBe('webcodecs-transcode');
-    expect(plan.isLosslessVideo).toBe(false);
+    expect(plan.avoidEditLists).toBe(true);
+    expect(plan.keyFrameIntervalSec).toBe(2);
+    expect(plan.forceCfr).toBe(true);
+    // Preserves fractional NTSC 30000/1001 instead of rounding blindly to 30
+    expect(plan.targetFps).toBeCloseTo(30000 / 1001, 4);
   });
 
-  it('CA-07: chooses selective-reencode (copy video) when adding music to compatible MP4', () => {
+  it('CA-07: chooses selective-reencode (copy video) when adding music to compatible CFR MP4', () => {
     const plan = planExportStrategy({
       operation: 'music',
       assets: [makeAsset()],
-      config: baseConfig,
+      config: compatConfig,
       capabilities: mockCaps,
       requiresAudioMix: true,
     });
     expect(plan.strategy).toBe('selective-reencode');
     expect(plan.videoAction).toBe('copy');
     expect(plan.audioAction).toBe('mix-and-encode');
+  });
+
+  it('CA-14: emits explicit warning for HDR input', () => {
+    const plan = planExportStrategy({
+      operation: 'trim',
+      assets: [makeAsset({ isHdr: true })],
+      config: compatConfig,
+      capabilities: mockCaps,
+    });
+    expect(plan.warnings.some((w) => w.includes('HDR'))).toBe(true);
   });
 
   it('detects resolution/codec mismatches when merging', () => {

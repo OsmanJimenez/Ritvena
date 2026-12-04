@@ -13,9 +13,10 @@ export class WorkspaceStateService {
   readonly activeAudioId = signal<string | null>(null);
 
   readonly exportConfig = signal<ExportConfiguration>({
-    preset: 'preserve',
+    profile: 'compatibility',
+    preset: 'high',
     format: 'mp4',
-    precision: 'fast-keyframe',
+    precision: 'precise-reencode',
     resolution: 'original',
     fps: 'original',
     filenameBase: 'ritvena-export',
@@ -24,7 +25,14 @@ export class WorkspaceStateService {
   readonly progress = signal<ProcessingProgress | null>(null);
   readonly isProcessing = computed(() => {
     const p = this.progress();
-    return p !== null && (p.phase === 'preparing' || p.phase === 'processing' || p.phase === 'packaging');
+    return (
+      p !== null &&
+      (p.phase === 'preparing' ||
+        p.phase === 'processing' ||
+        p.phase === 'validating' ||
+        p.phase === 'recovering' ||
+        p.phase === 'packaging')
+    );
   });
 
   readonly activeVideo = computed<MediaAsset | null>(() => {

@@ -17,14 +17,17 @@ export interface PlanExportInput {
 }
 
 /**
- * Determines the optimal local export strategy (stream-copy, selective-reencode, or webcodecs-transcode)
- * without ever promising lossless stream copy when re-encoding is technically required.
+ * Selects the optimal export strategy based on the active CompatibilityProfile,
+ * real input metadata (codec, VFR/CFR, HDR, rotation), operation type, and device capabilities.
+ * Never promises lossless stream copy when re-encoding is technically required.
  */
 export function planExportStrategy(input: PlanExportInput): ProcessingPlan {
   const { operation, assets, config, capabilities } = input;
   const notes: string[] = [];
   const warnings: string[] = [];
   const primary = assets[0];
+  const primaryVideo = primary?.metadata.video ?? null;
+  const profile = config.profile ?? 'compatibility';
 
   const outputFormat: OutputContainerFormat = capabilities.supportedFormats.includes(config.format)
     ? config.format
@@ -36,15 +39,31 @@ export function planExportStrategy(input: PlanExportInput): ProcessingPlan {
     );
   }
 
+  // Flag HDR / VFR / rotation explicitly (CA-14)
+  if (primaryVideo?.isHdr) {
+    warnings.push(
+      profile === 'preserve'
+        ? 'Vídeo HDR detectado: se intentará conservar los paquetes originales sin recodificar.'
+        : 'Vídeo HDR detectado: la recodificación en navegador puede convertir el rango dinámico a SDR.',
+    );
+  }
+
+  const isInputVfr = Boolean(primaryVideo?.isVariableFrameRate);
+  const resolvedFps = resolveTargetFps(config.fps, primaryVideo?.fps ?? null, profile === 'compatibility' && isInputVfr);
+
   // Audio-only extraction
   if (operation === 'audio-edit' && (outputFormat === 'm4a' || outputFormat === 'wav')) {
     notes.push('Se procesará únicamente la pista de audio.');
     return {
+      profile,
       strategy: 'webcodecs-transcode',
       videoAction: 'discard',
       audioAction: 'reencode',
       outputFormat,
       isLosslessVideo: false,
+      keyFrameIntervalSec: 2,
+      forceCfr: false,
+      avoidEditLists: true,
       notes,
       warnings,
     };
@@ -52,48 +71,91 @@ export function planExportStrategy(input: PlanExportInput): ProcessingPlan {
 
   // Visual transforms (resize / aspect / blur bg) always require video re-encoding
   if (operation === 'resize' || input.requiresVisualTransform) {
-    notes.push('La adaptación de encuadre requiere recodificar los fotogramas de vídeo con WebCodecs.');
+    notes.push('La adaptación de encuadre recodifica el vídeo con keyframes cada 2 s para edición fluida.');
     return {
+      profile,
       strategy: 'webcodecs-transcode',
       videoAction: 'reencode',
       audioAction: primary?.metadata.hasAudio ? 'copy' : 'discard',
       outputFormat,
       isLosslessVideo: false,
+      keyFrameIntervalSec: 2,
+      targetFps: resolvedFps,
+      forceCfr: profile === 'compatibility' && isInputVfr,
+      avoidEditLists: true,
       notes,
       warnings,
     };
   }
 
-  // Adding/mixing music: preserve original video stream whenever container & preset allow it (CA-07)
+  // Profile B: Máxima compatibilidad (CapCut, Instagram Edits, NLEs)
+  // Avoids MP4 edit-list (elst) pre-roll offsets, normalizes VFR -> CFR, uses 2s GOP keyframes
+  if (profile === 'compatibility' && (operation === 'trim' || operation === 'split')) {
+    if (isInputVfr) {
+      notes.push(
+        `FPS variable detectado: se normalizará a ${resolvedFps ?? 30} FPS constantes (CFR) con keyframes cada 2 s para evitar congelamientos en editores como CapCut.`,
+      );
+    } else {
+      notes.push(
+        'Perfil Máxima compatibilidad: MP4 convencional sin edit lists de recorte y keyframes cada 2 s para edición fluida en CapCut y otros editores.',
+      );
+    }
+    return {
+      profile,
+      strategy: 'webcodecs-transcode',
+      videoAction: 'reencode',
+      audioAction: primary?.metadata.hasAudio ? 'reencode' : 'discard',
+      outputFormat: capabilities.supportedFormats.includes('mp4') ? 'mp4' : outputFormat,
+      isLosslessVideo: false,
+      keyFrameIntervalSec: 2,
+      targetFps: resolvedFps,
+      forceCfr: isInputVfr,
+      avoidEditLists: true,
+      notes,
+      warnings,
+    };
+  }
+
+  // Adding/mixing music: preserve original video stream whenever container & profile allow it (CA-07)
   if (operation === 'music') {
     const canCopyVideo =
-      config.preset === 'preserve' &&
+      profile !== 'high-quality' &&
       config.resolution === 'original' &&
       config.fps === 'original' &&
-      isVideoCodecCompatibleWithContainer(primary?.metadata.video?.codec ?? '', outputFormat);
+      !(profile === 'compatibility' && isInputVfr) &&
+      isVideoCodecCompatibleWithContainer(primaryVideo?.codec ?? '', outputFormat);
 
     if (canCopyVideo) {
       notes.push(
         'La pista de vídeo original se conservará intacta sin recodificación; solo se mezclará y codificará el audio.',
       );
       return {
+        profile,
         strategy: 'selective-reencode',
         videoAction: 'copy',
         audioAction: 'mix-and-encode',
         outputFormat,
         isLosslessVideo: true,
+        keyFrameIntervalSec: 2,
+        forceCfr: false,
+        avoidEditLists: false,
         notes,
         warnings,
       };
     }
 
-    notes.push('Se recodificará vídeo y audio según los ajustes de calidad seleccionados.');
+    notes.push('Se recodificará vídeo y audio con keyframes cada 2 s según el perfil seleccionado.');
     return {
+      profile,
       strategy: 'webcodecs-transcode',
       videoAction: 'reencode',
       audioAction: 'mix-and-encode',
       outputFormat,
       isLosslessVideo: false,
+      keyFrameIntervalSec: 2,
+      targetFps: resolvedFps,
+      forceCfr: profile === 'compatibility' && isInputVfr,
+      avoidEditLists: true,
       notes,
       warnings,
     };
@@ -102,56 +164,69 @@ export function planExportStrategy(input: PlanExportInput): ProcessingPlan {
   // Mute audio: can stream-copy video directly!
   if (operation === 'audio-edit' && !input.requiresAudioMix) {
     const canCopyVideo =
-      config.preset === 'preserve' &&
-      isVideoCodecCompatibleWithContainer(primary?.metadata.video?.codec ?? '', outputFormat);
+      profile !== 'high-quality' &&
+      isVideoCodecCompatibleWithContainer(primaryVideo?.codec ?? '', outputFormat);
 
     if (canCopyVideo) {
       notes.push('Se conservará el vídeo original sin recodificar y se eliminará la pista de audio.');
       return {
+        profile,
         strategy: 'stream-copy',
         videoAction: 'copy',
         audioAction: 'discard',
         outputFormat,
         isLosslessVideo: true,
+        keyFrameIntervalSec: 2,
+        forceCfr: false,
+        avoidEditLists: false,
         notes,
         warnings,
       };
     }
   }
 
-  // Trim or Split
+  // Trim or Split under 'preserve' or 'high-quality'
   if (operation === 'trim' || operation === 'split') {
     const canStreamCopy =
+      profile === 'preserve' &&
       config.precision === 'fast-keyframe' &&
-      config.preset === 'preserve' &&
       config.resolution === 'original' &&
       config.fps === 'original' &&
-      isVideoCodecCompatibleWithContainer(primary?.metadata.video?.codec ?? '', outputFormat);
+      isVideoCodecCompatibleWithContainer(primaryVideo?.codec ?? '', outputFormat);
 
     if (canStreamCopy) {
       notes.push(
-        'Modo corte rápido sin recodificación: preserva calidad original y exporta en segundos. Los puntos de corte se ajustan al fotograma clave (keyframe) más cercano.',
+        'Perfil Conservar original (corte rápido sin recodificar): preserva calidad original. Nota: algunos editores externos como CapCut pueden comportarse mejor usando el perfil «Máxima compatibilidad».',
       );
       return {
+        profile,
         strategy: 'stream-copy',
         videoAction: 'copy',
         audioAction: primary?.metadata.hasAudio ? 'copy' : 'discard',
         outputFormat,
         isLosslessVideo: true,
+        keyFrameIntervalSec: 2,
+        forceCfr: false,
+        avoidEditLists: false,
         notes,
         warnings,
       };
     }
 
     notes.push(
-      'Modo corte preciso con recodificación WebCodecs: respeta el tiempo exacto solicitado.',
+      'Corte preciso con recodificación WebCodecs y keyframes cada 2 s: respeta el tiempo exacto solicitado.',
     );
     return {
+      profile,
       strategy: 'webcodecs-transcode',
       videoAction: 'reencode',
       audioAction: primary?.metadata.hasAudio ? 'reencode' : 'discard',
       outputFormat,
       isLosslessVideo: false,
+      keyFrameIntervalSec: 2,
+      targetFps: resolvedFps,
+      forceCfr: isInputVfr,
+      avoidEditLists: true,
       notes,
       warnings,
     };
@@ -160,49 +235,60 @@ export function planExportStrategy(input: PlanExportInput): ProcessingPlan {
   // Merge: check compatibility across all clips
   if (operation === 'merge') {
     const compatibility = checkMergeCompatibility(assets);
-    if (
-      compatibility.compatible &&
-      config.preset === 'preserve' &&
-      config.resolution === 'original' &&
-      config.fps === 'original' &&
-      isVideoCodecCompatibleWithContainer(primary?.metadata.video?.codec ?? '', outputFormat)
-    ) {
-      notes.push('Los vídeos tienen códec y resolución compatibles: se unirán preservando la pista original.');
-      return {
-        strategy: 'stream-copy',
-        videoAction: 'copy',
-        audioAction: primary?.metadata.hasAudio ? 'copy' : 'discard',
-        outputFormat,
-        isLosslessVideo: true,
-        notes,
-        warnings,
-      };
-    }
-
     if (!compatibility.compatible) {
       warnings.push(...compatibility.reasons);
     }
-    notes.push('Se homogeneizarán resolución, códec y audio de todos los clips mediante WebCodecs.');
+    notes.push(
+      'Se homogeneizarán resolución, códec, timestamps y audio con keyframes cada 2 s para reproducción y edición fluida.',
+    );
     return {
+      profile,
       strategy: 'webcodecs-transcode',
       videoAction: 'reencode',
       audioAction: assets.some((a) => a.metadata.hasAudio) ? 'reencode' : 'discard',
       outputFormat,
       isLosslessVideo: false,
+      keyFrameIntervalSec: 2,
+      targetFps: resolvedFps,
+      forceCfr: profile === 'compatibility',
+      avoidEditLists: true,
       notes,
       warnings,
     };
   }
 
   return {
+    profile,
     strategy: 'webcodecs-transcode',
     videoAction: 'reencode',
     audioAction: primary?.metadata.hasAudio ? 'reencode' : 'discard',
     outputFormat,
     isLosslessVideo: false,
+    keyFrameIntervalSec: 2,
+    targetFps: resolvedFps,
+    forceCfr: profile === 'compatibility' && isInputVfr,
+    avoidEditLists: true,
     notes,
     warnings,
   };
+}
+
+function resolveTargetFps(
+  requested: ExportConfiguration['fps'],
+  sourceFps: number | null,
+  forceCfrFromSource: boolean,
+): number | undefined {
+  if (requested !== 'original') {
+    return requested;
+  }
+  if (forceCfrFromSource && sourceFps && Number.isFinite(sourceFps) && sourceFps >= 10) {
+    // Preserve fractional NTSC frame rates (23.976, 29.97, 59.94) rather than blindly rounding!
+    if (Math.abs(sourceFps - 24000 / 1001) < 0.08) return 24000 / 1001;
+    if (Math.abs(sourceFps - 30000 / 1001) < 0.08) return 30000 / 1001;
+    if (Math.abs(sourceFps - 60000 / 1001) < 0.12) return 60000 / 1001;
+    return Math.round(sourceFps);
+  }
+  return undefined;
 }
 
 export function isVideoCodecCompatibleWithContainer(

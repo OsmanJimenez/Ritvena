@@ -60,6 +60,14 @@ export interface MediaSegment {
   thumbnailUrl: string | null;
 }
 
+/**
+ * Centralized export compatibility profiles (Section 12):
+ * - 'compatibility': Conventional MP4 + H.264/AVC + CFR + 2s GOP + no edit-list pre-roll (for CapCut & NLEs)
+ * - 'preserve': Stream copy / selective re-encode preserving original codec, FPS, and HDR when safe
+ * - 'high-quality': High-bitrate WebCodecs transcode preserving resolution & FPS
+ */
+export type CompatibilityProfile = 'compatibility' | 'preserve' | 'high-quality';
+
 export type ExportQualityPreset = 'preserve' | 'high' | 'balanced' | 'light';
 
 export type OutputContainerFormat = 'mp4' | 'webm' | 'm4a' | 'wav';
@@ -67,6 +75,7 @@ export type OutputContainerFormat = 'mp4' | 'webm' | 'm4a' | 'wav';
 export type PrecisionMode = 'fast-keyframe' | 'precise-reencode';
 
 export interface ExportConfiguration {
+  profile: CompatibilityProfile;
   preset: ExportQualityPreset;
   format: OutputContainerFormat;
   precision: PrecisionMode;
@@ -83,17 +92,57 @@ export type ExportStrategy =
   | 'webcodecs-transcode';
 
 export interface ProcessingPlan {
+  profile: CompatibilityProfile;
   strategy: ExportStrategy;
   videoAction: 'copy' | 'reencode' | 'discard';
   audioAction: 'copy' | 'reencode' | 'mix-and-encode' | 'discard';
   outputFormat: OutputContainerFormat;
   isLosslessVideo: boolean;
+  keyFrameIntervalSec: number;
+  targetFps?: number;
+  forceCfr: boolean;
+  avoidEditLists: boolean;
   notes: string[];
   warnings: string[];
 }
 
+export type ValidationStatus =
+  | 'valid'
+  | 'valid-with-warnings'
+  | 'invalid'
+  | 'incomplete';
+
+export interface ValidationCheckItem {
+  level: 1 | 2 | 3;
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface ValidationReport {
+  status: ValidationStatus;
+  checkedAt: number;
+  sizeBytes: number;
+  detectedContainer: string | null;
+  detectedDurationSec: number | null;
+  hasVideo: boolean;
+  hasAudio: boolean;
+  startsWithKeyframe: boolean | null;
+  checks: ValidationCheckItem[];
+  warnings: string[];
+  errors: string[];
+}
+
 export interface ProcessingProgress {
-  phase: 'preparing' | 'processing' | 'packaging' | 'done' | 'cancelled' | 'error';
+  phase:
+    | 'preparing'
+    | 'processing'
+    | 'validating'
+    | 'recovering'
+    | 'packaging'
+    | 'done'
+    | 'cancelled'
+    | 'error';
   determinate: boolean;
   ratio: number; // 0..1
   currentItemIndex?: number;
@@ -122,4 +171,6 @@ export interface ExportResultItem {
   durationSec: number;
   format: OutputContainerFormat;
   strategy: ExportStrategy;
+  validation?: ValidationReport;
+  recoveredWithFallback?: boolean;
 }
