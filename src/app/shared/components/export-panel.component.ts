@@ -13,6 +13,7 @@ import {
   ProcessingProgress,
 } from '../../domain/media/media.models';
 import { formatFileSize, formatTimecode } from '../../domain/time/timecode';
+import { FileSaverService } from '../../engines/export/file-saver.service';
 import { WorkspaceStateService } from '../../infrastructure/storage/workspace-state.service';
 
 @Component({
@@ -193,6 +194,19 @@ import { WorkspaceStateService } from '../../infrastructure/storage/workspace-st
               Descargar de nuevo
             </button>
 
+            @if (canShare(res)) {
+              <button
+                atrButton
+                appearance="outlined"
+                size="small"
+                type="button"
+                (click)="shareResult(res)"
+              >
+                <atr-icon name="upload"></atr-icon>
+                Guardar / Compartir
+              </button>
+            }
+
             @if (canChainResult() && (res.format === 'mp4' || res.format === 'webm')) {
               <button
                 atrButton
@@ -303,6 +317,7 @@ import { WorkspaceStateService } from '../../infrastructure/storage/workspace-st
 export class ExportPanelComponent {
   private readonly capabilities = inject(CapabilitiesService);
   private readonly workspace = inject(WorkspaceStateService);
+  private readonly saver = inject(FileSaverService);
 
   readonly plan = input<ProcessingPlan | null>(null);
   readonly primaryActionLabel = input('Exportar vídeo');
@@ -364,6 +379,14 @@ export class ExportPanelComponent {
       case 'webcodecs-transcode':
         return 'WebCodecs';
     }
+  }
+
+  canShare(res: ExportResultItem): boolean {
+    return this.saver.canShareFile(res.blob, res.filename);
+  }
+
+  async shareResult(res: ExportResultItem): Promise<void> {
+    await this.saver.shareBlob(res.blob, res.filename);
   }
 
   formatSize(bytes: number): string {

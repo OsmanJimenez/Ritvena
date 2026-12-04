@@ -40,19 +40,28 @@ import { formatBitrate, formatFileSize, formatTimecode } from '../../domain/time
             #videoEl
             class="rv-video-el"
             [src]="asset()!.objectUrl"
+            [poster]="asset()!.thumbnailUrl || ''"
+            controls
             playsinline
-            preload="metadata"
+            webkit-playsinline="true"
+            preload="auto"
             [style.object-fit]="previewObjectFit()"
             [style.transform]="previewTransform()"
             (timeupdate)="onTimeUpdate()"
             (loadedmetadata)="onLoadedMetadata()"
-            (play)="isPlaying.set(true); playStateChange.emit(true)"
+            (play)="isPlaying.set(true); playbackError.set(null); playStateChange.emit(true)"
             (pause)="isPlaying.set(false); playStateChange.emit(false)"
             (ended)="isPlaying.set(false); playStateChange.emit(false)"
-            (click)="togglePlay()"
+            (error)="onVideoError()"
           ></video>
         }
       </div>
+
+      @if (playbackError()) {
+        <div class="rv-alert rv-alert--warning" role="status">
+          {{ playbackError() }}
+        </div>
+      }
 
       <!-- Scrubber bar with optional highlight range -->
       <div class="rv-scrubber-wrap">
@@ -355,6 +364,7 @@ export class MediaPlayerComponent {
   readonly currentTime = signal(0);
   readonly duration = signal(0);
   readonly isPlaying = signal(false);
+  readonly playbackError = signal<string | null>(null);
 
   private stopAtSec: number | null = null;
 
@@ -388,6 +398,15 @@ export class MediaPlayerComponent {
         el.volume = v;
       }
     });
+
+    effect(() => {
+      const url = this.asset()?.objectUrl;
+      const el = this.videoEl?.nativeElement;
+      if (url && el) {
+        this.playbackError.set(null);
+        el.load();
+      }
+    });
   }
 
   togglePlay(): void {
@@ -397,10 +416,35 @@ export class MediaPlayerComponent {
     }
     this.stopAtSec = null;
     if (el.paused) {
-      void el.play();
+      void this.safePlay(el);
     } else {
       el.pause();
     }
+  }
+
+  private async safePlay(el: HTMLVideoElement): Promise<void> {
+    try {
+      await el.play();
+    } catch {
+      try {
+        el.muted = true;
+        await el.play();
+        this.playbackError.set(
+          'Reproducción iniciada sin sonido por política del navegador móvil. Toca el icono de volumen en el vídeo para activarlo.',
+        );
+      } catch {
+        this.playbackError.set(
+          'Este navegador móvil no puede previsualizar este códec directamente, pero aún puedes recortar y exportar el archivo.',
+        );
+      }
+    }
+  }
+
+  onVideoError(): void {
+    this.isPlaying.set(false);
+    this.playbackError.set(
+      'No se pudo reproducir la vista previa en este navegador móvil. Si el vídeo usa HEVC/MKV, prueba exportar en modo preciso (WebCodecs) para convertirlo a MP4 compatible.',
+    );
   }
 
   seekTo(seconds: number): void {
@@ -422,7 +466,7 @@ export class MediaPlayerComponent {
     this.stopAtSec = end;
     el.currentTime = Math.max(0, start);
     this.currentTime.set(el.currentTime);
-    void el.play();
+    void this.safePlay(el);
   }
 
   previewRange(): void {

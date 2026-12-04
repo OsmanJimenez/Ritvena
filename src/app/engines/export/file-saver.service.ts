@@ -4,11 +4,30 @@ import { ExportResultItem, ProcessingProgress } from '../../domain/media/media.m
 
 @Injectable({ providedIn: 'root' })
 export class FileSaverService {
+  private readonly activeDownloadUrls = new Set<string>();
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', () => {
+        for (const url of this.activeDownloadUrls) {
+          URL.revokeObjectURL(url);
+        }
+        this.activeDownloadUrls.clear();
+      });
+    }
+  }
+
   /**
-   * Saves a Blob directly to the user's device using File System Access API when available,
-   * falling back to an automatic anchor download in unsupported browsers (including mobile).
+   * Saves a Blob to the user's device.
+   * On mobile browsers (Android Chrome / iOS Safari), avoids revoking the blob URL too early
+   * (revoking after 5s causes "Network error" in Android Download Manager).
    */
   async saveBlob(blob: Blob, filename: string): Promise<void> {
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+
     const w = window as unknown as {
       showSaveFilePicker?: (opts: {
         suggestedName: string;
@@ -21,7 +40,8 @@ export class FileSaverService {
       }>;
     };
 
-    if (typeof w.showSaveFilePicker === 'function') {
+    // Only use File System Access API on desktop where it's stable
+    if (!isCoarsePointer && typeof w.showSaveFilePicker === 'function') {
       try {
         const ext = filename.includes('.') ? `.${filename.split('.').pop()}` : '.mp4';
         const mime = blob.type || 'application/octet-stream';
@@ -37,21 +57,59 @@ export class FileSaverService {
         if ((err as DOMException)?.name === 'AbortError') {
           return;
         }
-        // Fallback to standard download
+        // Fall back to standard blob download
       }
     }
 
     const url = URL.createObjectURL(blob);
+    this.activeDownloadUrls.add(url);
+
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
+    // Keep URL alive for 5 minutes so slow mobile download managers never hit NetworkError
+    setTimeout(() => {
+      if (this.activeDownloadUrls.has(url)) {
+        URL.revokeObjectURL(url);
+        this.activeDownloadUrls.delete(url);
+      }
+    }, 300_000);
+  }
+
+  /**
+   * Optional native share sheet on mobile devices (saves directly to Photos/Files on iOS & Android).
+   */
+  canShareFile(blob: Blob, filename: string): boolean {
+    if (typeof navigator === 'undefined' || typeof navigator.canShare !== 'function') {
+      return false;
+    }
     try {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      const file = new File([blob], filename, { type: blob.type || 'video/mp4' });
+      return navigator.canShare({ files: [file] });
+    } catch {
+      return false;
+    }
+  }
+
+  async shareBlob(blob: Blob, filename: string): Promise<boolean> {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      return false;
+    }
+    try {
+      const file = new File([blob], filename, { type: blob.type || 'video/mp4' });
+      await navigator.share({ files: [file], title: filename });
+      return true;
+    } catch (err) {
+      if ((err as DOMException)?.name === 'AbortError') {
+        return true;
+      }
+      return false;
     }
   }
 

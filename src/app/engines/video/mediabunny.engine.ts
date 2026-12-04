@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import {
   ALL_FORMATS,
   AudioBufferSource,
+  AudioCodec,
   BlobSource,
   BufferTarget,
   CanvasSink,
@@ -11,14 +12,18 @@ import {
   Input,
   Mp4OutputFormat,
   Output,
+  OutputFormat,
   QUALITY_HIGH,
   QUALITY_LOW,
   QUALITY_MEDIUM,
   QUALITY_VERY_HIGH,
   Quality,
+  VideoCodec,
   VideoSampleSink,
   WavOutputFormat,
   WebMOutputFormat,
+  getFirstEncodableAudioCodec,
+  getFirstEncodableVideoCodec,
 } from 'mediabunny';
 import { CapabilitiesService } from '../../core/capabilities/capabilities.service';
 import {
@@ -51,7 +56,26 @@ export class MediabunnyEngine {
   /**
    * RF-01: Inspects a local video or audio file using Mediabunny without loading it all into memory.
    */
-  async inspectFile(file: File): Promise<MediaAsset> {
+  async inspectFile(rawFile: File): Promise<MediaAsset> {
+    // On mobile (Android content:// URIs), materializing files <= 80 MB into a stable in-memory File
+    // prevents temporary content-provider expiration (NetworkError) during playback and export.
+    let file = rawFile;
+    const isMobile =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+    if (isMobile && rawFile.size > 0 && rawFile.size <= 80 * 1024 * 1024) {
+      try {
+        const bytes = await rawFile.arrayBuffer();
+        file = new File([bytes], rawFile.name, {
+          type: rawFile.type || 'video/mp4',
+          lastModified: rawFile.lastModified,
+        });
+      } catch {
+        file = rawFile;
+      }
+    }
+
     const objectUrl = URL.createObjectURL(file);
     const id = `asset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -274,8 +298,9 @@ export class MediabunnyEngine {
 
     const input = new Input({ source: new BlobSource(asset.file), formats: ALL_FORMATS });
     const target = new BufferTarget();
+    const outFormat = this.createOutputFormat(plan.outputFormat);
     const output = new Output({
-      format: this.createOutputFormat(plan.outputFormat),
+      format: outFormat,
       target,
     });
 
@@ -290,14 +315,25 @@ export class MediabunnyEngine {
             : 'Preparando corte preciso con WebCodecs…',
       });
 
-      const videoOpts = this.buildVideoOptions(exportConfig, plan.strategy === 'stream-copy');
+      const isStreamCopy = plan.strategy === 'stream-copy';
+      const bestVideoCodec = isStreamCopy ? undefined : await this.pickVideoCodec(outFormat);
+      const bestAudioCodec =
+        !asset.metadata.hasAudio || isStreamCopy ? undefined : await this.pickAudioCodec(outFormat);
+
+      const videoOpts = this.buildVideoOptions(exportConfig, isStreamCopy, bestVideoCodec);
       const conversionOpts: ConversionOptions = {
         input,
         output,
         trim: { start: params.start, end: params.end },
-        copy: plan.strategy === 'stream-copy' ? {} : false,
+        copy: isStreamCopy ? {} : false,
         video: videoOpts,
-        audio: asset.metadata.hasAudio ? { codec: plan.outputFormat === 'webm' ? 'opus' : 'aac' } : { discard: true },
+        audio: !asset.metadata.hasAudio
+          ? { discard: true }
+          : isStreamCopy
+            ? undefined
+            : bestAudioCodec
+              ? { codec: bestAudioCodec }
+              : undefined,
         showWarnings: false,
       };
 
@@ -444,19 +480,21 @@ export class MediabunnyEngine {
 
     const input = new Input({ source: new BlobSource(videoAsset.file), formats: ALL_FORMATS });
     const target = new BufferTarget();
+    const outFormat = this.createOutputFormat(plan.outputFormat);
     const output = new Output({
-      format: this.createOutputFormat(plan.outputFormat),
+      format: outFormat,
       target,
     });
 
     try {
       const copyVideo = plan.videoAction === 'copy';
+      const bestVideoCodec = copyVideo ? undefined : await this.pickVideoCodec(outFormat);
       const videoConversion = await Conversion.init({
         input,
         output,
         composable: true,
         copy: copyVideo ? {} : false,
-        video: this.buildVideoOptions(exportConfig, copyVideo),
+        video: this.buildVideoOptions(exportConfig, copyVideo, bestVideoCodec),
         audio: { discard: true },
         showWarnings: false,
       });
@@ -465,7 +503,7 @@ export class MediabunnyEngine {
         throw new Error('No se pudo preparar la pista de vídeo para combinar con la música.');
       }
 
-      const audioCodec = plan.outputFormat === 'webm' ? 'opus' : 'aac';
+      const audioCodec = (await this.pickAudioCodec(outFormat)) ?? (plan.outputFormat === 'webm' ? 'opus' : 'aac');
       const audioSource = new AudioBufferSource({
         codec: audioCodec,
         bitrate: (exportConfig.audioBitrateKbps ?? 192) * 1000,
@@ -965,7 +1003,7 @@ export class MediabunnyEngine {
     }
   }
 
-  private createOutputFormat(format: OutputContainerFormat) {
+  private createOutputFormat(format: OutputContainerFormat): OutputFormat {
     switch (format) {
       case 'webm':
         return new WebMOutputFormat();
@@ -974,7 +1012,25 @@ export class MediabunnyEngine {
       case 'm4a':
       case 'mp4':
       default:
-        return new Mp4OutputFormat();
+        return new Mp4OutputFormat({ fastStart: 'in-memory' });
+    }
+  }
+
+  private async pickVideoCodec(format: OutputFormat): Promise<VideoCodec | undefined> {
+    try {
+      const codec = await getFirstEncodableVideoCodec(format.getSupportedVideoCodecs());
+      return codec ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async pickAudioCodec(format: OutputFormat): Promise<AudioCodec | undefined> {
+    try {
+      const codec = await getFirstEncodableAudioCodec(format.getSupportedAudioCodecs());
+      return codec ?? undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -992,14 +1048,18 @@ export class MediabunnyEngine {
     }
   }
 
-  private buildVideoOptions(config: ExportConfiguration, isStreamCopy: boolean) {
+  private buildVideoOptions(
+    config: ExportConfiguration,
+    isStreamCopy: boolean,
+    codec?: VideoCodec,
+  ) {
     if (isStreamCopy) {
       return undefined;
     }
     const targetHeight = this.resolutionToHeight(config.resolution);
     const quality = this.presetToQuality(config.preset);
     return {
-      codec: config.format === 'webm' ? ('vp9' as const) : ('avc' as const),
+      codec: codec ?? (config.format === 'webm' ? ('vp9' as const) : ('avc' as const)),
       height: targetHeight,
       frameRate: config.fps === 'original' ? undefined : config.fps,
       bitrate: quality,

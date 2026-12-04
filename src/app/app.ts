@@ -1,5 +1,6 @@
 import { Component, computed, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { SwUpdate } from '@angular/service-worker';
 import { AtralumeIconButton } from '@osmanjimenez/atralume/icon-button';
 import { AtralumeIcon } from '@osmanjimenez/atralume/icon';
 import { ThemeService } from './core/theme/theme.service';
@@ -237,6 +238,17 @@ import { WorkspaceStateService } from './infrastructure/storage/workspace-state.
 export class AppComponent {
   readonly theme = inject(ThemeService);
   private readonly workspace = inject(WorkspaceStateService);
+  private readonly swUpdate = inject(SwUpdate, { optional: true });
+
+  constructor() {
+    if (this.swUpdate?.isEnabled) {
+      this.swUpdate.versionUpdates.subscribe((evt) => {
+        if (evt.type === 'VERSION_READY' && !this.workspace.isProcessing()) {
+          void this.swUpdate?.activateUpdate().then(() => window.location.reload());
+        }
+      });
+    }
+  }
 
   readonly tools = RITVENA_TOOL_CATALOG;
   readonly videoCount = computed(() => this.workspace.videoAssets().length);
