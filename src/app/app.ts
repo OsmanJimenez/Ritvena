@@ -1,6 +1,7 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { SwUpdate } from '@angular/service-worker';
+import { AtralumeButton } from '@osmanjimenez/atralume/button';
 import { AtralumeIconButton } from '@osmanjimenez/atralume/icon-button';
 import { AtralumeIcon } from '@osmanjimenez/atralume/icon';
 import { ThemeService } from './core/theme/theme.service';
@@ -10,7 +11,7 @@ import { WorkspaceStateService } from './infrastructure/storage/workspace-state.
 @Component({
   selector: 'rv-root',
   standalone: true,
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, AtralumeIconButton, AtralumeIcon],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, AtralumeButton, AtralumeIconButton, AtralumeIcon],
   template: `
     <div class="rv-shell">
       <header class="rv-topbar">
@@ -36,6 +37,19 @@ import { WorkspaceStateService } from './infrastructure/storage/workspace-state.
         </nav>
 
         <div class="rv-topbar-actions">
+          @if (canInstallPwa()) {
+            <button
+              atrButton
+              appearance="outlined"
+              size="small"
+              type="button"
+              (click)="installPwa()"
+            >
+              <atr-icon name="download"></atr-icon>
+              Instalar
+            </button>
+          }
+
           <span class="rv-badge rv-badge--accent rv-hide-mobile" title="Todo se procesa localmente en tu navegador">
             <atr-icon name="shield"></atr-icon>
             100 % Local
@@ -240,7 +254,25 @@ export class AppComponent {
   private readonly workspace = inject(WorkspaceStateService);
   private readonly swUpdate = inject(SwUpdate, { optional: true });
 
+  private deferredPrompt: { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> } | null = null;
+  readonly canInstallPwa = signal(false);
+
   constructor() {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('beforeinstallprompt', (event: Event) => {
+        event.preventDefault();
+        this.deferredPrompt = event as unknown as {
+          prompt: () => Promise<void>;
+          userChoice: Promise<{ outcome: string }>;
+        };
+        this.canInstallPwa.set(true);
+      });
+      window.addEventListener('appinstalled', () => {
+        this.deferredPrompt = null;
+        this.canInstallPwa.set(false);
+      });
+    }
+
     if (this.swUpdate?.isEnabled) {
       this.swUpdate.versionUpdates.subscribe((evt) => {
         if (evt.type === 'VERSION_READY' && !this.workspace.isProcessing()) {
@@ -248,6 +280,16 @@ export class AppComponent {
         }
       });
     }
+  }
+
+  async installPwa(): Promise<void> {
+    if (!this.deferredPrompt) {
+      return;
+    }
+    await this.deferredPrompt.prompt();
+    await this.deferredPrompt.userChoice;
+    this.deferredPrompt = null;
+    this.canInstallPwa.set(false);
   }
 
   readonly tools = RITVENA_TOOL_CATALOG;
