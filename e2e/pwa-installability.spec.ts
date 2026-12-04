@@ -81,18 +81,26 @@ test.describe('PWA manifest, PNG icons & Chrome DevTools Protocol checks', () =>
     expect(manifestResult.url).toContain('manifest.webmanifest');
   });
 
-  test('renders <pwa-install> Web Component and opens install dialog on click', async ({ page }) => {
+  test('renders <pwa-install>, loads pwa-capture.js before Angular, and responds cleanly to install click', async ({
+    page,
+  }) => {
     await page.goto('/');
     await expect(page.locator('pwa-install')).toHaveCount(1);
+
+    const captureReady = await page.evaluate(() => Boolean((window as unknown as { __ritvenaPwaCapture?: unknown }).__ritvenaPwaCapture));
+    expect(captureReady).toBe(true);
 
     const installBtn = page.getByRole('button', { name: /Instalar/i }).first();
     await expect(installBtn).toBeVisible();
     await installBtn.click();
 
-    const isHidden = await page.evaluate(() => {
+    // Either manual guide popover or plugin dialog opens cleanly without unhandled errors
+    const manualVisible = await page.getByRole('heading', { name: /Instalar desde/i }).isVisible().catch(() => false);
+    const manualStrong = await page.locator('#rv-manual-install-title').isVisible().catch(() => false);
+    const pluginOpen = await page.evaluate(() => {
       const el = document.querySelector('pwa-install') as { isDialogHidden?: boolean } | null;
-      return el?.isDialogHidden;
+      return el?.isDialogHidden === false;
     });
-    expect(isHidden).toBe(false);
+    expect(manualVisible || manualStrong || pluginOpen).toBe(true);
   });
 });

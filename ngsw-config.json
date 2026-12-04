@@ -18,6 +18,7 @@
           "/icons/**",
           "/index.html",
           "/manifest.webmanifest",
+          "/pwa-capture.js",
           "/main-*.js",
           "/styles-*.css"
         ]

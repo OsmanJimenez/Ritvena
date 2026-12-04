@@ -27,7 +27,7 @@ import { PwaInstallService } from '../../../core/pwa/pwa-install.service';
     <pwa-install
       #pwaEl
       manifest-url="manifest.webmanifest"
-      manifest-id="/Ritvena/"
+      [attr.manifest-id]="manifestId"
       name="Ritvena"
       description="Edición y automatización multimedia 100 % local en tu navegador."
       install-description="Accede directamente desde tu pantalla de inicio y utiliza Ritvena como una aplicación independiente."
@@ -92,7 +92,64 @@ import { PwaInstallService } from '../../../core/pwa/pwa-install.service';
       </aside>
     }
 
-    <!-- Discreet diagnostic banner only if an install attempt fails -->
+    <!-- Honest browser-specific manual install guide when Chromium/Android did not emit beforeinstallprompt -->
+    @if (pwa.manualGuideOpen()) {
+      <aside
+        class="rv-install-popover"
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby="rv-manual-install-title"
+      >
+        <div class="rv-install-head">
+          <img src="icons/icon-192.png" alt="Ritvena" width="36" height="36" class="rv-install-logo" />
+          <div class="rv-install-copy">
+            <strong id="rv-manual-install-title">
+              Instalar desde {{ manualGuide().browserLabel }}
+            </strong>
+            <p>
+              Tu navegador no ofreció el diálogo automático en este momento. Puedes instalar Ritvena directamente desde el menú:
+            </p>
+          </div>
+          <button
+            atrIconButton
+            type="button"
+            aria-label="Cerrar instrucciones de instalación"
+            (click)="pwa.closeManualGuide()"
+          >
+            <atr-icon name="close"></atr-icon>
+          </button>
+        </div>
+
+        <ol class="rv-install-steps">
+          @for (step of manualGuide().steps; track step) {
+            <li>{{ step }}</li>
+          }
+        </ol>
+
+        <div class="rv-install-actions">
+          <button
+            atrButton
+            appearance="outlined"
+            size="small"
+            type="button"
+            (click)="copyDiagnostics()"
+          >
+            {{ copied() ? 'Diagnóstico copiado' : 'Copiar diagnóstico' }}
+          </button>
+          <button
+            atrButton
+            appearance="filled"
+            size="small"
+            type="button"
+            (click)="pwa.closeManualGuide()"
+          >
+            Entendido
+          </button>
+        </div>
+      </aside>
+    }
+
+    <!-- Discreet diagnostic banner if a plugin install attempt fails -->
     @if (pwa.lastError(); as err) {
       <div class="rv-install-popover rv-install-popover--error" role="status">
         <div class="rv-install-copy">
@@ -128,7 +185,7 @@ import { PwaInstallService } from '../../../core/pwa/pwa-install.service';
       right: 1rem;
       bottom: 1rem;
       z-index: 45;
-      width: min(360px, calc(100vw - 1.5rem));
+      width: min(370px, calc(100vw - 1.5rem));
       background: var(--rv-bg-elevated);
       color: var(--rv-text);
       border: 1px solid var(--rv-border-strong);
@@ -137,7 +194,7 @@ import { PwaInstallService } from '../../../core/pwa/pwa-install.service';
       box-shadow: var(--rv-shadow-md);
       display: flex;
       flex-direction: column;
-      gap: 0.75rem;
+      gap: 0.7rem;
     }
 
     .rv-install-popover--error {
@@ -174,11 +231,23 @@ import { PwaInstallService } from '../../../core/pwa/pwa-install.service';
       }
     }
 
+    .rv-install-steps {
+      margin: 0;
+      padding-left: 1.2rem;
+      font-size: 0.82rem;
+      color: var(--rv-text);
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      line-height: 1.4;
+    }
+
     .rv-install-actions {
       display: flex;
       align-items: center;
       justify-content: flex-end;
       gap: 0.45rem;
+      flex-wrap: wrap;
     }
 
     @media (max-width: 767px) {
@@ -194,6 +263,8 @@ import { PwaInstallService } from '../../../core/pwa/pwa-install.service';
 export class PwaInstallComponent implements AfterViewInit, OnDestroy {
   readonly pwa = inject(PwaInstallService);
   readonly copied = signal(false);
+  readonly manifestId =
+    typeof document !== 'undefined' ? new URL('./', document.baseURI).pathname : '/Ritvena/';
 
   @ViewChild('pwaEl') private pwaEl?: ElementRef<PWAInstallElement>;
 
@@ -205,6 +276,10 @@ export class PwaInstallComponent implements AfterViewInit, OnDestroy {
         el.externalPromptEvent = promptEvent as unknown as PWAInstallElement['externalPromptEvent'];
       }
     });
+  }
+
+  manualGuide() {
+    return this.pwa.getManualInstructions();
   }
 
   ngAfterViewInit(): void {
@@ -237,18 +312,15 @@ export class PwaInstallComponent implements AfterViewInit, OnDestroy {
   onEscape(): void {
     if (this.pwa.showPopover()) {
       this.pwa.dismissPopover();
+    } else if (this.pwa.manualGuideOpen()) {
+      this.pwa.closeManualGuide();
     }
   }
 
   onPluginEvent(name: string, event: Event): void {
+    const host = this.pwaEl?.nativeElement;
     const detail = (event as CustomEvent)?.detail;
-    const message =
-      detail && typeof detail === 'object' && 'message' in detail
-        ? String((detail as { message?: unknown }).message)
-        : detail !== undefined
-          ? String(detail)
-          : undefined;
-    this.pwa.recordPluginEvent(name, message);
+    this.pwa.recordPluginEvent(name, detail, host?.isInstallAvailable);
   }
 
   async copyDiagnostics(): Promise<void> {

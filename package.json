@@ -8,6 +8,7 @@
     "start": "ng serve --port 4330",
     "build": "ng build --configuration=production",
     "build:pages": "ng build --configuration=production --base-href=/Ritvena/",
+    "build:domain": "ng build --configuration=production --base-href=/",
     "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.spec.json",
     "test": "vitest run",
     "test:watch": "vitest",
