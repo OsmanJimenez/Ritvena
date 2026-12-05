@@ -100,6 +100,17 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
         <router-outlet />
       </main>
 
+      <footer class="rv-footer">
+        <div class="rv-footer-inner">
+          <span>
+            © {{ currentYear }} Ritvena · Desarrollado por
+            <a href="https://osmanjimenez.dev" target="_blank" rel="noopener noreferrer">
+              Osman Jiménez
+            </a>
+          </span>
+        </div>
+      </footer>
+
       <!-- Mobile-specific bottom navigation bar (CA-19) -->
       <nav class="rv-mobile-nav" aria-label="Navegación móvil">
         <a
@@ -270,6 +281,40 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
         }
       }
     }
+
+    .rv-footer {
+      border-top: 1px solid var(--rv-border);
+      background: var(--rv-surface);
+      margin-top: auto;
+    }
+
+    .rv-footer-inner {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0.85rem 1.25rem;
+      display: flex;
+      justify-content: center;
+      text-align: center;
+      font-size: 0.8rem;
+      color: var(--rv-text-muted);
+
+      a {
+        color: var(--rv-text);
+        font-weight: 600;
+        text-decoration: none;
+
+        &:hover {
+          color: var(--rv-accent);
+          text-decoration: underline;
+        }
+      }
+    }
+
+    @media (max-width: 860px) {
+      .rv-footer-inner {
+        padding-bottom: calc(5.2rem + env(safe-area-inset-bottom, 0px));
+      }
+    }
   `,
 })
 export class AppComponent {
@@ -278,6 +323,7 @@ export class AppComponent {
   private readonly workspace = inject(WorkspaceStateService);
 
   readonly tools = RITVENA_TOOL_CATALOG;
+  readonly currentYear = new Date().getFullYear();
   readonly videoCount = computed(() => this.workspace.videoAssets().length);
 
   readonly themeIcon = computed(() => {
