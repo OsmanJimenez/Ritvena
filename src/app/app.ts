@@ -105,7 +105,7 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
           <span>
             © {{ currentYear }} Ritvena · Desarrollado por
             <a href="https://osmanjimenez.dev" target="_blank" rel="noopener noreferrer">
-              Osman Jiménez
+              Osman Jimenez
             </a>
           </span>
         </div>
