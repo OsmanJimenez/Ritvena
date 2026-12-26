@@ -28,10 +28,29 @@ done
 test "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1
 adb shell input keyevent 82 || true
 adb shell svc power stayon true
-(cd android && bash gradlew connectedDebugAndroidTest --no-daemon)
+# Install explicitly so Gradle does not uninstall the tested package before evidence is collected.
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w -r dev.osmanjimenez.ritvena.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/ritvena-instrumentation.log"
+grep -Eq 'OK \(1 test\)' "$RUNNER_TEMP/ritvena-instrumentation.log"
+! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' "$RUNNER_TEMP/ritvena-instrumentation.log"
 echo 'Android runtime instrumentation completed on API 35.' >> "$GITHUB_STEP_SUMMARY"
 mkdir -p "$RUNNER_TEMP/ritvena-runtime-screenshots"
-for shot in 01-home 02-trim 03-split; do
+for shot in 01-home 02-trim 03-split 04-dark-split; do
   adb exec-out run-as dev.osmanjimenez.ritvena cat "files/qa/$shot.png" > "$RUNNER_TEMP/ritvena-runtime-screenshots/$shot.png"
   test -s "$RUNNER_TEMP/ritvena-runtime-screenshots/$shot.png"
 done
+
+python3 - "$RUNNER_TEMP/ritvena-runtime-screenshots" <<'PYTEST'
+from pathlib import Path
+import sys,struct
+root=Path(sys.argv[1])
+files=list(root.glob("*.png"))
+assert len(files)==4,files
+for p in files:
+ b=p.read_bytes()
+ assert b[:8]==b"\x89PNG\r\n\x1a\n",p
+ w,h=struct.unpack(">II",b[16:24])
+ assert min(w,h)>=320 and len(b)>1000,(p,w,h,len(b))
+ print("Verified Android screenshot",p.name,w,h,len(b))
+PYTEST

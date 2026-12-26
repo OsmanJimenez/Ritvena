@@ -1,0 +1,8 @@
+{
+  "version": "0.1.0",
+  "versionCode": 1,
+  "packageId": "dev.osmanjimenez.ritvena",
+  "tag": "android-debug-0.1.0-preview.1",
+  "asset": "ritvena-0.1.0-debug.apk",
+  "channel": "debug"
+}

@@ -72,6 +72,9 @@ public class BundledAppTest {
             eval(scenario,"document.querySelector('a[href*=\"/split\"]').click(); true");
             waitFor(scenario,"location.hash.includes('/split') && !!document.querySelector('video')");
             screenshot("03-split");
+            eval(scenario,"document.querySelector('button[aria-label^=\"Cambiar tema\"]').click(); document.querySelector('button[aria-label^=\"Cambiar tema\"]').click(); true");
+            waitFor(scenario,"document.documentElement.dataset.atrTheme==='dark'");
+            screenshot("04-dark-split");
         }
     }
 }

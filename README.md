@@ -120,3 +120,9 @@ Distribuido bajo licencia **MIT**.
 ## Android
 
 Ritvena se puede compilar como APK debug autónomo con Capacitor, sin cambiar el despliegue web. Consulta [el flujo de compilación y los límites de Android](docs/ANDROID.md). El APK de depuración y las pruebas del entorno Android se generan en CI; no es una publicación de Google Play.
+
+### APK público temporal
+
+Los APK de prueba se publican como **prerelease debug** de GitHub Releases únicamente tras cambiar de forma expresa `android/debug-release.json`, fusionar a main y superar el build Android/validación de ejecución de esa revisión. El sitio web y el código permanecen independientes de Store. No se publica el APK dentro del repositorio.
+
+La primera versión de prueba prevista es `android-debug-0.1.0-preview.1`; mientras no aparezca su release pública, no hay un enlace de descarga definitivo. No es Google Play ni una release de producción: una firma distinta puede exigir desinstalar y perder los datos locales no exportados. Comprueba el fichero SHA256.txt de la release.

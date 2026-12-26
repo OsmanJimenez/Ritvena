@@ -3,6 +3,9 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [android/debug-release.json]
 permissions:
   contents: read
 concurrency:
@@ -47,13 +50,18 @@ jobs:
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | tee /tmp/ritvena-badging
-          grep -q "package: name='dev.osmanjimenez.ritvena'" /tmp/ritvena-badging
+          grep -q "package: name='dev.osmanjimenez.ritvena' versionCode='$(jq -r .versionCode ../android/debug-release.json)' versionName='$(jq -r .version ../android/debug-release.json)'" /tmp/ritvena-badging
           ! "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" | grep -E 'android.permission.(INTERNET|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|AD_ID)'
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep -q 'CN=Android Debug'
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep -q application-debuggable
+          sha256sum "$apk" | awk '{print $1}' > app/build/outputs/apk/debug/app-debug.apk.sha256
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: ritvena-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/app-debug.apk.sha256
           retention-days: 5
           if-no-files-found: error
       - name: Runtime smoke on Android emulator
@@ -67,3 +75,29 @@ jobs:
           path: ${{ runner.temp }}/ritvena-runtime-screenshots/*.png
           if-no-files-found: ignore
           retention-days: 5
+
+
+  publish-debug:
+    name: Publish owner-authorized temporary debug prerelease
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ritvena-debug-apk
+          path: release-artifact
+      - uses: actions/download-artifact@v4
+        with:
+          name: ritvena-android-screenshots
+          path: release-evidence
+      - name: Verify and publish immutable temporary prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: bash scripts/publish-debug-prerelease.sh
