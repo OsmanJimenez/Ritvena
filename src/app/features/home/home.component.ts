@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { Component, inject, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { AtralumeButton } from '@osmanjimenez/atralume/button';
@@ -23,8 +24,7 @@ import { MediaDropzoneComponent } from '../../shared/components/media-dropzone.c
           </span>
           <h1>Simplifica la edición. Automatiza la creación.</h1>
           <p>
-            Edita, divide, mezcla música, une vídeos y adapta formatos directamente en tu
-            navegador con procesamiento 100 % local.
+            Edita, divide, mezcla música, une vídeos y adapta formatos directamente en tu {{ native ? "dispositivo" : "navegador" }} con procesamiento 100 % local.
           </p>
         </div>
 
@@ -104,7 +104,8 @@ import { MediaDropzoneComponent } from '../../shared/components/media-dropzone.c
           <span class="rv-badge">
             Formatos: {{ caps.capabilities().supportedFormats.join(', ').toUpperCase() }}
           </span>
-          <span class="rv-badge">Offline PWA lista</span>
+          <span class="rv-badge">{{ native ? "Aplicación local" : "Offline PWA lista" }}</span>
+          @if (native && !caps.capabilities().webCodecs) { <p>Este dispositivo no ofrece codificación WebCodecs. Algunas conversiones pueden no estar disponibles.</p> }
         </div>
       </footer>
     </div>
@@ -296,6 +297,7 @@ import { MediaDropzoneComponent } from '../../shared/components/media-dropzone.c
   `,
 })
 export class HomeComponent {
+  readonly native = Capacitor.isNativePlatform();
   readonly workspace = inject(WorkspaceStateService);
   readonly caps = inject(CapabilitiesService);
   private readonly engine = inject(MediabunnyEngine);

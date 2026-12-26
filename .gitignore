@@ -19,3 +19,9 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Android signing and local configuration
+*.jks
+*.keystore
+android/local.properties
+android/app/google-services.json

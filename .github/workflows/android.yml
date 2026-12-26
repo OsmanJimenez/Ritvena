@@ -1,0 +1,69 @@
+name: Android debug APK
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-ritvena-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+      - name: Install official SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$RUNNER_TEMP/ritvena-sdk"
+          mkdir -p "$SDK/cmdline-tools" "$RUNNER_TEMP/sdk-download"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip -o "$RUNNER_TEMP/sdk-download/cli.zip"
+          echo "5fdcc763663eefb86a5b8879697aa6088b041e70  $RUNNER_TEMP/sdk-download/cli.zip" | sha1sum -c -
+          unzip -q "$RUNNER_TEMP/sdk-download/cli.zip" -d "$RUNNER_TEMP/sdk-download"
+          mv "$RUNNER_TEMP/sdk-download/cmdline-tools" "$SDK/cmdline-tools/19.0"
+          set +o pipefail
+          yes | "$SDK/cmdline-tools/19.0/bin/sdkmanager" --sdk_root="$SDK" 'platforms;android-37.0' 'build-tools;36.0.0' platform-tools
+          set -o pipefail
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck && npm test
+      - run: npm run android:sync
+      - name: Assemble + validate APK identity and permissions
+        run: |
+          cd android
+          bash gradlew assembleDebug assembleDebugAndroidTest --no-daemon
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | tee /tmp/ritvena-badging
+          grep -q "package: name='dev.osmanjimenez.ritvena'" /tmp/ritvena-badging
+          ! "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" | grep -E 'android.permission.(INTERNET|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|AD_ID)'
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ritvena-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 5
+          if-no-files-found: error
+      - name: Runtime smoke on Android emulator
+        shell: bash
+        run: bash scripts/android-runtime-ci.sh
+      - name: Upload real Android screenshot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ritvena-android-screenshots
+          path: ${{ runner.temp }}/ritvena-runtime-screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 5

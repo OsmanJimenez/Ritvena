@@ -206,6 +206,7 @@ import { WorkspaceStateService } from '../../infrastructure/storage/workspace-st
         {{ isProcessing() ? 'Procesando localmente…' : primaryActionLabel() }}
       </button>
 
+      @if (shareError()) { <div class="rv-alert" role="alert">{{ shareError() }}</div> }
       <!-- Completed Result Card + Chaining CTA (CA-12) -->
       @if (lastResult(); as res) {
         <div class="rv-result-card">
@@ -362,6 +363,7 @@ export class ExportPanelComponent {
   private readonly exportLog = inject(ExportLogService);
 
   readonly copiedDiag = signal(false);
+  readonly shareError = signal<string|null>(null);
 
   readonly plan = input<ProcessingPlan | null>(null);
   readonly primaryActionLabel = input('Exportar vídeo');
@@ -455,7 +457,8 @@ export class ExportPanelComponent {
   }
 
   async shareResult(res: ExportResultItem): Promise<void> {
-    await this.saver.shareBlob(res.blob, res.filename);
+    this.shareError.set(null);
+    try { if (!await this.saver.shareBlob(res.blob,res.filename)) this.shareError.set("No se pudo compartir el archivo."); } catch { this.shareError.set("No se pudo preparar el archivo para compartir."); }
   }
 
   formatSize(bytes: number): string {

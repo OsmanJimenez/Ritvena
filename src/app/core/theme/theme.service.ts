@@ -1,3 +1,4 @@
+import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 import { Injectable, signal } from '@angular/core';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
@@ -43,6 +44,10 @@ export class ThemeService {
   private apply(mode: ThemeMode): void {
     if (typeof document !== 'undefined') {
       document.documentElement.dataset['atrTheme'] = mode;
+      if (Capacitor.isNativePlatform()) {
+        const style = mode === 'dark' ? SystemBarsStyle.Dark : mode === 'light' ? SystemBarsStyle.Light : SystemBarsStyle.Default;
+        void SystemBars.setStyle({style}).catch(()=>undefined);
+      }
     }
   }
 }

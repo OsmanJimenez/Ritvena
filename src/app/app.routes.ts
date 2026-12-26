@@ -31,6 +31,10 @@ export const routes: Routes = [
       import('./features/resize/resize.component').then((m) => m.ResizeComponent),
   },
   {
+    path: 'privacidad',
+    loadComponent: () => import('./features/privacy/privacy.component').then(m=>m.PrivacyComponent),
+  },
+  {
     path: '**',
     redirectTo: '',
   },
