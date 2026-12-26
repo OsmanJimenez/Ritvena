@@ -1,3 +1,4 @@
+import { nativeExports, nativeSave, nativeShare } from '../../core/native/native-export';
 import { Injectable } from '@angular/core';
 import { BlobReader, BlobWriter, ZipWriter } from '@zip.js/zip.js';
 import { ExportResultItem, ProcessingProgress } from '../../domain/media/media.models';
@@ -23,6 +24,7 @@ export class FileSaverService {
    * (revoking after 5s causes "Network error" in Android Download Manager).
    */
   async saveBlob(blob: Blob, filename: string): Promise<void> {
+    if (nativeExports()) { await nativeSave(blob,filename); return; }
     const isCoarsePointer =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
@@ -86,6 +88,7 @@ export class FileSaverService {
    * Optional native share sheet on mobile devices (saves directly to Photos/Files on iOS & Android).
    */
   canShareFile(blob: Blob, filename: string): boolean {
+    if (nativeExports()) return blob.size > 0;
     if (typeof navigator === 'undefined' || typeof navigator.canShare !== 'function') {
       return false;
     }
@@ -98,6 +101,7 @@ export class FileSaverService {
   }
 
   async shareBlob(blob: Blob, filename: string): Promise<boolean> {
+    if (nativeExports()) return nativeShare(blob,filename);
     if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
       return false;
     }

@@ -116,3 +116,7 @@ Distribuido bajo licencia **MIT**.
 
 **Osman Jimenez**  
 [Portafolio](https://osmanjimenez.com/) · [GitHub](https://github.com/OsmanJimenez)
+
+## Android
+
+Ritvena se puede compilar como APK debug autónomo con Capacitor, sin cambiar el despliegue web. Consulta [el flujo de compilación y los límites de Android](docs/ANDROID.md). El APK de depuración y las pruebas del entorno Android se generan en CI; no es una publicación de Google Play.

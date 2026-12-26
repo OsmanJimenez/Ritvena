@@ -1,3 +1,4 @@
+import { NativeRuntimeService } from './core/native/native-runtime.service';
 import { Component, computed, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { AtralumeButton } from '@osmanjimenez/atralume/button';
@@ -46,7 +47,7 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
         </nav>
 
         <div class="rv-topbar-actions">
-          @if (pwa.updateAvailable()) {
+          @if (!native.native && pwa.updateAvailable()) {
             <button
               atrButton
               appearance="outlined"
@@ -59,7 +60,7 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
             </button>
           }
 
-          @if (pwa.showHeaderInstallButton()) {
+          @if (!native.native && pwa.showHeaderInstallButton()) {
             <button
               atrButton
               appearance="outlined"
@@ -103,7 +104,7 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
       <footer class="rv-footer">
         <div class="rv-footer-inner">
           <span>
-            © {{ currentYear }} Ritvena · Desarrollado por
+            <a routerLink="/privacidad">Privacidad</a> · © {{ currentYear }} Ritvena · Desarrollado por
             <a href="https://osmanjimenez.dev" target="_blank" rel="noopener noreferrer">
               Osman Jimenez
             </a>
@@ -143,10 +144,30 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
           <span>Formato</span>
         </a>
       </nav>
-      <rv-pwa-install />
+      @if (!native.native) { <rv-pwa-install /> }
+      @if (native.message()) {
+        <div class="rv-native-notice" role="status">{{ native.message() }} <button atrButton size="small" (click)="native.message.set('')">Cerrar</button></div>
+      }
+      @if (native.showBackDialog()) {
+        <div class="rv-native-overlay">
+          <section class="rv-native-sheet" role="dialog" aria-modal="true" aria-labelledby="rv-back-title">
+            <h2 id="rv-back-title">¿Volver al inicio?</h2>
+            <p>Conservarás los archivos de esta sesión, pero podrías perder los ajustes de esta herramienta.</p>
+            <div class="rv-row">
+              <button atrButton appearance="outlined" (click)="native.showBackDialog.set(false)">Seguir editando</button>
+              <button atrButton appearance="filled" (click)="native.leaveTool()">Volver</button>
+            </div>
+          </section>
+        </div>
+      }
     </div>
   `,
   styles: `
+    .rv-native-overlay { position:fixed; inset:0; z-index:100; background:#0008; display:flex; align-items:flex-end; justify-content:center; }
+    .rv-native-sheet { padding:1.25rem 1.2rem calc(1.25rem + env(safe-area-inset-bottom,0px)); width:min(100%,480px); color:var(--rv-text); background:var(--rv-bg-elevated); border-radius:20px 20px 0 0; }
+    .rv-native-notice { position:fixed; left:12px; right:12px; bottom:calc(75px + env(safe-area-inset-bottom,0px)); z-index:100; border-radius:12px; background:var(--rv-bg-elevated); color:var(--rv-text); padding:12px; box-shadow:0 3px 16px #0003; }
+    :host-context(html[data-native="true"][data-keyboard="true"]) .rv-mobile-nav { display:none; }
+    :host-context(html[data-native="true"]) .rv-topbar { padding-top:calc(.55rem + env(safe-area-inset-top,0px)); }
     .rv-shell {
       min-height: 100dvh;
       display: flex;
@@ -318,6 +339,7 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
   `,
 })
 export class AppComponent {
+  readonly native = inject(NativeRuntimeService);
   readonly theme = inject(ThemeService);
   readonly pwa = inject(PwaInstallService);
   private readonly workspace = inject(WorkspaceStateService);

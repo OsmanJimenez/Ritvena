@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+import { NativeRuntimeService } from './core/native/native-runtime.service';
 import {
   ApplicationConfig,
   inject,
@@ -26,10 +28,12 @@ export const appConfig: ApplicationConfig = {
     provideAtralume(),
     provideAtralumeIcons([...ATRALUME_BUILTIN_ICONS, ...customIcons]),
     provideAppInitializer(() => {
-      inject(PwaInstallService).init();
+      const native = inject(NativeRuntimeService);
+      native.init();
+      if (!native.native) inject(PwaInstallService).init();
     }),
     provideServiceWorker('ngsw-worker.js', {
-      enabled: !isDevMode(),
+      enabled: !isDevMode() && !Capacitor.isNativePlatform(),
       registrationStrategy: 'registerWhenStable:30000',
     }),
   ],

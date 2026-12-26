@@ -63,6 +63,10 @@
               "optimization": false,
               "extractLicenses": false,
               "sourceMap": true
+            },
+            "android": {
+              "serviceWorker": false,
+              "baseHref": "/"
             }
           },
           "defaultConfiguration": "development"

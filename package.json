@@ -14,7 +14,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "verify": "npm run typecheck && npm run test && npm run build"
+    "verify": "npm run typecheck && npm run test && npm run build",
+    "build:android": "ng build --configuration=production,android && node scripts/prepare-android-dist.mjs",
+    "android:sync": "npm run build:android && cap sync android",
+    "android:debug": "npm run android:sync && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
     "@angular/cdk": "22.2.4",
@@ -25,6 +28,11 @@
     "@angular/platform-browser": "22.2.4",
     "@angular/router": "22.2.4",
     "@angular/service-worker": "22.2.4",
+    "@capacitor/android": "9.2.1",
+    "@capacitor/app": "9.0.3",
+    "@capacitor/core": "9.2.1",
+    "@capacitor/filesystem": "9.0.0",
+    "@capacitor/share": "9.0.3",
     "@khmyznikov/pwa-install": "^0.7.0",
     "@osmanjimenez/atralume": "^0.2.5",
     "@taiga-ui/addon-table": "^5.31.0",
@@ -46,6 +54,7 @@
     "@angular/build": "22.2.4",
     "@angular/cli": "22.2.4",
     "@angular/compiler-cli": "22.2.4",
+    "@capacitor/cli": "9.2.1",
     "@playwright/test": "^1.58.2",
     "fast-check": "^4.11.0",
     "jsdom": "^27.4.0",
