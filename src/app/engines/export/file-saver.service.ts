@@ -1,4 +1,5 @@
 import { nativeExports, nativeSave, nativeShare } from '../../core/native/native-export';
+import { SessionSafetyService, type SaveOutcome } from '../../core/native/session-safety.service';
 import { Injectable } from '@angular/core';
 import { BlobReader, BlobWriter, ZipWriter } from '@zip.js/zip.js';
 import { ExportResultItem, ProcessingProgress } from '../../domain/media/media.models';
@@ -7,7 +8,7 @@ import { ExportResultItem, ProcessingProgress } from '../../domain/media/media.m
 export class FileSaverService {
   private readonly activeDownloadUrls = new Set<string>();
 
-  constructor() {
+  constructor(private readonly safety:SessionSafetyService = new SessionSafetyService()) {
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', () => {
         for (const url of this.activeDownloadUrls) {
@@ -23,8 +24,20 @@ export class FileSaverService {
    * On mobile browsers (Android Chrome / iOS Safari), avoids revoking the blob URL too early
    * (revoking after 5s causes "Network error" in Android Download Manager).
    */
-  async saveBlob(blob: Blob, filename: string): Promise<void> {
-    if (nativeExports()) { await nativeSave(blob,filename); return; }
+  async saveBlob(blob: Blob, filename: string): Promise<SaveOutcome> {
+    return this.safety.run('save',async()=>{
+      this.safety.track(blob,filename);
+      try {
+        const outcome=await this.performSave(blob,filename);
+        this.safety.record(blob,filename,outcome);return outcome;
+      } catch (error) { this.safety.notice.set('No se guardó el archivo. El resultado sigue en esta sesión.');throw error; }
+    });
+  }
+  async requireSave(blob:Blob,filename:string):Promise<void>{
+    if(await this.saveBlob(blob,filename)==='cancelled')throw new DOMException('Guardado cancelado; el resultado se conserva en la sesión.','AbortError');
+  }
+  private async performSave(blob:Blob,filename:string):Promise<SaveOutcome>{
+    if (nativeExports()) return await nativeSave(blob,filename)?'saved':'cancelled';
     const isCoarsePointer =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
@@ -54,10 +67,10 @@ export class FileSaverService {
         const writable = await handle.createWritable();
         await writable.write(blob);
         await writable.close();
-        return;
+        return 'saved';
       } catch (err) {
         if ((err as DOMException)?.name === 'AbortError') {
-          return;
+          return 'cancelled';
         }
         // Fall back to standard blob download
       }
@@ -82,6 +95,7 @@ export class FileSaverService {
         this.activeDownloadUrls.delete(url);
       }
     }, 300_000);
+    return 'download-requested';
   }
 
   /**
@@ -101,6 +115,7 @@ export class FileSaverService {
   }
 
   async shareBlob(blob: Blob, filename: string): Promise<boolean> {
+    return this.safety.run('share',async()=>{
     if (nativeExports()) return nativeShare(blob,filename);
     if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
       return false;
@@ -111,10 +126,11 @@ export class FileSaverService {
       return true;
     } catch (err) {
       if ((err as DOMException)?.name === 'AbortError') {
-        return true;
+        return false;
       }
       return false;
     }
+    });
   }
 
   /**

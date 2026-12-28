@@ -121,8 +121,8 @@ Distribuido bajo licencia **MIT**.
 
 Ritvena se puede compilar como APK debug autónomo con Capacitor, sin cambiar el despliegue web. Consulta [el flujo de compilación y los límites de Android](docs/ANDROID.md). El APK de depuración y las pruebas del entorno Android se generan en CI; no es una publicación de Google Play.
 
-### APK público temporal
+### APK público y actualizaciones locales
 
-Los APK de prueba se publican como **prerelease debug** de GitHub Releases únicamente tras cambiar de forma expresa `android/debug-release.json`, fusionar a main y superar el build Android/validación de ejecución de esa revisión. El sitio web y el código permanecen independientes de Store. No se publica el APK dentro del repositorio.
+La prerelease debug histórica `android-debug-0.1.0-preview.1` permanece disponible sin cambios. La publicación automática de APK debug se suspende hasta configurar firma estable del propietario. Una APK nueva requerirá una solicitud manual explícita y revisión de compatibilidad de firma; no habrá descarga nueva a partir de una PR de QA. Una firma distinta puede exigir desinstalar y perder datos locales no exportados. Comprueba el fichero SHA256.txt de la release.
 
-La primera versión de prueba prevista es `android-debug-0.1.0-preview.1`; mientras no aparezca su release pública, no hay un enlace de descarga definitivo. No es Google Play ni una release de producción: una firma distinta puede exigir desinstalar y perder los datos locales no exportados. Comprueba el fichero SHA256.txt de la release.
+LiveUpdate es una opción sideload deshabilitada por defecto; no incluye backend ni sincronización. Solo transporta el manifiesto HTTPS y bundle web firmados del propietario, nunca los archivos multimedia del usuario; no hay telemetría. El modo ordinario/Play sigue sin permiso de red y cada actualización debe respetar medios en memoria, guardado y procesos abiertos. Consulta [Android](docs/ANDROID.md) y [la arquitectura de actualización](docs/ota-adapter-checkpoint.md).

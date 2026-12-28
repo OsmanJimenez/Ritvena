@@ -1,3 +1,4 @@
+import { SessionSafetyService } from '../../core/native/session-safety.service';
 import { Component, ViewChild, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AtralumeButton } from '@osmanjimenez/atralume/button';
@@ -208,6 +209,7 @@ export class TrimComponent {
   private readonly workspace = inject(WorkspaceStateService);
   private readonly engine = inject(MediabunnyEngine);
   private readonly saver = inject(FileSaverService);
+  private readonly safety = inject(SessionSafetyService);
   private readonly caps = inject(CapabilitiesService);
 
   @ViewChild('player') private player?: MediaPlayerComponent;
@@ -268,6 +270,8 @@ export class TrimComponent {
   }
 
   async onImport(files: File[]): Promise<void> {
+    if(this.safety.busy())return;
+    await this.safety.run('import',async()=>{
     const file = files[0];
     if (!file) {
       return;
@@ -284,6 +288,7 @@ export class TrimComponent {
     } finally {
       this.importing.set(false);
     }
+    });
   }
 
   setStart(sec: number): void {
@@ -317,6 +322,8 @@ export class TrimComponent {
   }
 
   async runExport(): Promise<void> {
+    if(this.safety.busy())return;
+    await this.safety.run('render',async()=>{
     const a = this.asset();
     if (!a) {
       return;
@@ -340,7 +347,7 @@ export class TrimComponent {
       );
       this.lastResult.set(result);
       this.workspace.setProgress(null);
-      await this.saver.saveBlob(result.blob, result.filename);
+      await this.saver.requireSave(result.blob, result.filename);
     } catch (err) {
       this.workspace.setProgress(null);
       if ((err as DOMException)?.name === 'AbortError') {
@@ -351,6 +358,7 @@ export class TrimComponent {
     } finally {
       this.abortController = null;
     }
+    });
   }
 
   cancelExport(): void {
@@ -358,14 +366,17 @@ export class TrimComponent {
   }
 
   async saveResult(res: ExportResultItem): Promise<void> {
-    await this.saver.saveBlob(res.blob, res.filename);
+    try { await this.saver.saveBlob(res.blob,res.filename); } catch { /* result stays tracked */ }
   }
 
   async chainResult(res: ExportResultItem): Promise<void> {
+    if(this.safety.busy())return;
+    await this.safety.run('import',async()=>{
     const file = new File([res.blob], res.filename, { type: res.blob.type });
     const nextAsset = await this.engine.inspectFile(file);
     this.workspace.setActiveVideoFromProcessed(nextAsset);
     this.chainedNotice.set(true);
+    });
   }
 
   formatTime(sec: number): string {

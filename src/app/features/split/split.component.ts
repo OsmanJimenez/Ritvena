@@ -1,3 +1,4 @@
+import { SessionSafetyService } from '../../core/native/session-safety.service';
 import { Component, ViewChild, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AtralumeButton } from '@osmanjimenez/atralume/button';
@@ -503,6 +504,7 @@ export class SplitComponent {
   private readonly workspace = inject(WorkspaceStateService);
   private readonly engine = inject(MediabunnyEngine);
   private readonly saver = inject(FileSaverService);
+  private readonly safety = inject(SessionSafetyService);
   private readonly caps = inject(CapabilitiesService);
 
   @ViewChild('player') private player?: MediaPlayerComponent;
@@ -581,6 +583,8 @@ export class SplitComponent {
   }
 
   async onImport(files: File[]): Promise<void> {
+    if(this.safety.busy())return;
+    await this.safety.run('import',async()=>{
     const file = files[0];
     if (!file) {
       return;
@@ -595,6 +599,7 @@ export class SplitComponent {
     } finally {
       this.importing.set(false);
     }
+    });
   }
 
   setMode(mode: SplitMode): void {
@@ -695,6 +700,8 @@ export class SplitComponent {
   }
 
   async runExport(): Promise<void> {
+    if(this.safety.busy())return;
+    await this.safety.run('render',async()=>{
     const a = this.asset();
     if (!a) {
       return;
@@ -719,7 +726,7 @@ export class SplitComponent {
         );
         this.lastResult.set(result);
         this.workspace.setProgress(null);
-        await this.saver.saveBlob(result.blob, result.filename);
+        await this.saver.requireSave(result.blob, result.filename);
         return;
       }
 
@@ -734,7 +741,7 @@ export class SplitComponent {
         );
         this.lastResult.set(zipResult);
         this.workspace.setProgress(null);
-        await this.saver.saveBlob(zipResult.blob, zipResult.filename);
+        await this.saver.requireSave(zipResult.blob, zipResult.filename);
       } else {
         const items = await this.engine.splitSegments(
           a,
@@ -744,8 +751,9 @@ export class SplitComponent {
           (p) => this.workspace.setProgress(p),
           this.abortController.signal,
         );
+        for (const item of items) this.safety.track(item.blob,item.filename);
         for (const item of items) {
-          await this.saver.saveBlob(item.blob, item.filename);
+          await this.saver.requireSave(item.blob, item.filename);
         }
         this.lastResult.set(items[items.length - 1]);
         this.workspace.setProgress(null);
@@ -760,6 +768,7 @@ export class SplitComponent {
     } finally {
       this.abortController = null;
     }
+    });
   }
 
   cancelExport(): void {
@@ -767,14 +776,17 @@ export class SplitComponent {
   }
 
   async saveResult(res: ExportResultItem): Promise<void> {
-    await this.saver.saveBlob(res.blob, res.filename);
+    try { await this.saver.saveBlob(res.blob,res.filename); } catch { /* result stays tracked */ }
   }
 
   async chainResult(res: ExportResultItem): Promise<void> {
+    if(this.safety.busy())return;
+    await this.safety.run('import',async()=>{
     const file = new File([res.blob], res.filename, { type: res.blob.type });
     const nextAsset = await this.engine.inspectFile(file);
     this.workspace.setActiveVideoFromProcessed(nextAsset);
     this.chainedNotice.set(true);
+    });
   }
 
   formatTime(sec: number): string {

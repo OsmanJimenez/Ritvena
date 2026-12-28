@@ -22,7 +22,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'npm run start -- --host 127.0.0.1 --port 4335',
+    command: process.env['RITVENA_PRODUCTION_E2E']
+      ? 'npm run build && python3 -m http.server 4335 --bind 127.0.0.1 --directory dist/ritvena/browser'
+      : 'npm run start -- --host 127.0.0.1 --port 4335',
     url: 'http://127.0.0.1:4335',
     reuseExistingServer: !process.env['CI'],
     timeout: 120000,

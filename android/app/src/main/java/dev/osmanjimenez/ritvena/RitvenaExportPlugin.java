@@ -20,6 +20,11 @@ import java.util.concurrent.ExecutorService;
 @CapacitorPlugin(name = "RitvenaExport")
 public class RitvenaExportPlugin extends Plugin {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private volatile Uri fixtureSavedUri;
+    Uri takeFixtureSavedUri() {
+        if (!BuildConfig.PHOTOLAYRA_OTA_FIXTURE) throw new SecurityException("Fixture unavailable");
+        Uri v=fixtureSavedUri;fixtureSavedUri=null;return v;
+    }
 
     private File input(String path) throws IOException {
         if (path == null) throw new IOException("Missing path");
@@ -69,6 +74,7 @@ public class RitvenaExportPlugin extends Plugin {
             } catch (Exception error) {
                 call.reject("No se pudo guardar el archivo en la ubicación elegida."); return;
             }
+            if(BuildConfig.PHOTOLAYRA_OTA_FIXTURE)fixtureSavedUri=uri;
             JSObject response = new JSObject(); response.put("saved", true); call.resolve(response);
         });
     }

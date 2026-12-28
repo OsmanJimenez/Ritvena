@@ -1,3 +1,6 @@
+import { OtaService } from './core/native/ota.service';
+import { SessionSafetyService } from './core/native/session-safety.service';
+import { FileSaverService } from './engines/export/file-saver.service';
 import { NativeRuntimeService } from './core/native/native-runtime.service';
 import { Component, computed, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
@@ -97,6 +100,35 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
         </div>
       </header>
 
+      @if (safety.notice()) { <div role="status" class="rv-native-notice">{{ safety.notice() }} <button atrButton size="small" (click)="safety.notice.set('')">Cerrar</button></div> }
+      @if (videoCount() || audioCount() || safety.unsaved().length) {
+        <button atrButton size="small" [disabled]="safety.busy()" data-ota-end (click)="ota.requestEndSession()">Finalizar sesión</button>
+      }
+      @if (safety.restarting() && !ota.enabled() && ota.message()) { <p role="status">{{ ota.message() }}</p> }
+      @if (ota.enabled()) {
+        <section aria-label="Actualizaciones en vivo" class="rv-ota">
+          <button atrButton size="small" [disabled]="ota.working() || safety.busy()" data-ota-check (click)="ota.check()">Buscar actualización</button>
+          @if (ota.offer(); as candidate) {
+            <button atrButton size="small" [disabled]="!ota.canRestart()" data-ota-download (click)="ota.download()">Preparar {{ candidate.version }}</button>
+          }
+          @if (ota.pending()) {
+            <button atrButton size="small" [disabled]="!ota.canRestart()" data-ota-activate (click)="ota.restart()">Reiniciar y actualizar</button>
+          }
+          @if (ota.webVersion(); as version) { <span>Versión web: {{ version }}</span> }
+          @if (ota.message()) { <span role="status">{{ ota.message() }}</span> }
+        </section>
+      }
+      @if (ota.endDialog()) {
+        <div class="rv-native-overlay"><section class="rv-native-sheet" role="dialog" aria-modal="true" aria-label="Finalizar sesión">
+          <h2>Finalizar sesión de edición</h2>
+          <p>Se perderán archivos importados, ajustes y resultados que no hayas guardado. Puedes guardar los resultados pendientes antes de descartar la sesión.</p>
+          @for (item of safety.unsaved(); track item) {
+            <p>{{ item.filename }} <button atrButton size="small" [disabled]="safety.busy()" data-ota-save-pending (click)="savePending(item)">Guardar</button></p>
+          }
+          <button atrButton appearance="outlined" (click)="ota.endDialog.set(false)">Seguir editando</button>
+          <button atrButton [disabled]="safety.busy()" data-ota-confirm-end (click)="ota.confirmEndSession()">Confirmar descartar y finalizar</button>
+        </section></div>
+      }
       <main class="rv-main">
         <router-outlet />
       </main>
@@ -163,6 +195,8 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
     </div>
   `,
   styles: `
+    .rv-ota {display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;padding:.5rem 1rem;}
+    .rv-native-sheet {max-height:82vh;overflow-y:auto;}
     .rv-native-overlay { position:fixed; inset:0; z-index:100; background:#0008; display:flex; align-items:flex-end; justify-content:center; }
     .rv-native-sheet { padding:1.25rem 1.2rem calc(1.25rem + env(safe-area-inset-bottom,0px)); width:min(100%,480px); color:var(--rv-text); background:var(--rv-bg-elevated); border-radius:20px 20px 0 0; }
     .rv-native-notice { position:fixed; left:12px; right:12px; bottom:calc(75px + env(safe-area-inset-bottom,0px)); z-index:100; border-radius:12px; background:var(--rv-bg-elevated); color:var(--rv-text); padding:12px; box-shadow:0 3px 16px #0003; }
@@ -340,6 +374,10 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
 })
 export class AppComponent {
   readonly native = inject(NativeRuntimeService);
+  readonly safety=inject(SessionSafetyService);
+  readonly ota=inject(OtaService);
+  private readonly saver=inject(FileSaverService);
+  async savePending(item:{blob:Blob;filename:string}):Promise<void>{try{await this.saver.saveBlob(item.blob,item.filename);}catch{/* result retained */}}
   readonly theme = inject(ThemeService);
   readonly pwa = inject(PwaInstallService);
   private readonly workspace = inject(WorkspaceStateService);
@@ -347,6 +385,7 @@ export class AppComponent {
   readonly tools = RITVENA_TOOL_CATALOG;
   readonly currentYear = new Date().getFullYear();
   readonly videoCount = computed(() => this.workspace.videoAssets().length);
+  readonly audioCount = computed(() => this.workspace.audioAssets().length);
 
   readonly themeIcon = computed(() => {
     switch (this.theme.mode()) {
