@@ -38,5 +38,6 @@ export class SessionSafetyService {
     if(!this.canRestart(home,videoCount,audioCount,processing))return false;
     this.restarting.set(true);return true;
   }
+  holdRestart():void{this.restarting.set(true);}
   unlockRestart():void{this.restarting.set(false);}
 }

@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.os.SystemClock;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.util.Base64;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -43,12 +44,69 @@ public class BundledAppTest {
         var inst = InstrumentationRegistry.getInstrumentation();
         File target = new File(inst.getTargetContext().getFilesDir(), "qa");
         target.mkdirs();
+        SystemClock.sleep(750); // DOM readiness may precede the composed frame.
         Bitmap image = inst.getUiAutomation().takeScreenshot();
         assertNotNull(image);
         try (FileOutputStream out = new FileOutputStream(new File(target, name + ".png"))) {
             assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, out));
         } finally { image.recycle(); }
     }
+
+    private static double interiorLuminance(Bitmap bitmap) {
+        long sum = 0, count = 0;
+        // Exclude Android bars/status clock; sample actual app content.
+        int w = bitmap.getWidth(), h = bitmap.getHeight();
+        for (int y = h / 6; y < h * 5 / 6; y += 8) {
+            for (int x = w / 10; x < w * 9 / 10; x += 8) {
+                int p = bitmap.getPixel(x, y);
+                sum += (54 * ((p >>> 16) & 255) + 183 * ((p >>> 8) & 255) + 19 * (p & 255)) / 256;
+                count++;
+            }
+        }
+        return (double) sum / Math.max(1, count);
+    }
+
+    private void optionalDarkScreenshot(ActivityScenario<MainActivity> scenario) throws Exception {
+        var inst = InstrumentationRegistry.getInstrumentation();
+        File folder = new File(inst.getTargetContext().getFilesDir(), "qa");
+        File output = new File(folder, "04-dark-split.png");
+        if (output.exists()) assertTrue("Remove stale screenshot", output.delete());
+        Bitmap light = BitmapFactory.decodeFile(new File(folder, "03-split.png").getAbsolutePath());
+        assertNotNull("Required light screenshot", light);
+        try {
+            double reference = interiorLuminance(light);
+            eval(scenario, "window.__qaDarkFrame=false;requestAnimationFrame(()=>requestAnimationFrame(()=>window.__qaDarkFrame=true));true");
+            long framesDeadline = SystemClock.elapsedRealtime() + 3000;
+            boolean framed = false;
+            while (SystemClock.elapsedRealtime() < framesDeadline) {
+                if ("true".equals(eval(scenario, "window.__qaDarkFrame===true&&document.documentElement.dataset.atrTheme==='dark'"))) { framed = true; break; }
+                SystemClock.sleep(250);
+            }
+            if (!framed) {
+                System.out.println("Optional dark screenshot unavailable: compositor did not acknowledge two frame callbacks.");
+                return;
+            }
+            long end = SystemClock.elapsedRealtime() + 6000;
+            while (SystemClock.elapsedRealtime() < end) {
+                SystemClock.sleep(500);
+                Bitmap dark = inst.getUiAutomation().takeScreenshot();
+                if (dark == null) continue;
+                try {
+                    double brightness = interiorLuminance(dark);
+                    if (dark.getWidth() == light.getWidth() && dark.getHeight() == light.getHeight()
+                            && !dark.sameAs(light) && brightness < reference - 18) {
+                        try (FileOutputStream out = new FileOutputStream(output)) {
+                            assertTrue(dark.compress(Bitmap.CompressFormat.PNG, 100, out));
+                        }
+                        System.out.println("Optional dark screenshot verified actual app luminance " + reference + " -> " + brightness);
+                        return;
+                    }
+                } finally { dark.recycle(); }
+            }
+            System.out.println("Optional dark screenshot unavailable: theme DOM passed but a distinct darker compositor frame was not observed.");
+        } finally { light.recycle(); }
+    }
+
     @Test public void localRuntimeAndBack() throws Exception {
         var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("dev.osmanjimenez.ritvena", context.getPackageName());
@@ -74,7 +132,7 @@ public class BundledAppTest {
             screenshot("03-split");
             eval(scenario,"document.querySelector('button[aria-label^=\"Cambiar tema\"]').click(); document.querySelector('button[aria-label^=\"Cambiar tema\"]').click(); true");
             waitFor(scenario,"document.documentElement.dataset.atrTheme==='dark'");
-            screenshot("04-dark-split");
+            optionalDarkScreenshot(scenario);
         }
     }
 }

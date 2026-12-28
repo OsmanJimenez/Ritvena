@@ -104,6 +104,7 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
       @if (videoCount() || audioCount() || safety.unsaved().length) {
         <button atrButton size="small" [disabled]="safety.busy()" data-ota-end (click)="ota.requestEndSession()">Finalizar sesión</button>
       }
+      @if (safety.restarting() && !ota.enabled() && ota.message()) { <p role="status">{{ ota.message() }}</p> }
       @if (ota.enabled()) {
         <section aria-label="Actualizaciones en vivo" class="rv-ota">
           <button atrButton size="small" [disabled]="ota.working() || safety.busy()" data-ota-check (click)="ota.check()">Buscar actualización</button>
@@ -113,6 +114,7 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
           @if (ota.pending()) {
             <button atrButton size="small" [disabled]="!ota.canRestart()" data-ota-activate (click)="ota.restart()">Reiniciar y actualizar</button>
           }
+          @if (ota.webVersion(); as version) { <span>Versión web: {{ version }}</span> }
           @if (ota.message()) { <span role="status">{{ ota.message() }}</span> }
         </section>
       }

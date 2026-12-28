@@ -32,6 +32,7 @@ export class NativeRuntimeService {
   }
 
   async back(): Promise<void> {
+    if(this.safety.restarting()){this.message.set('Hay un reinicio pendiente. Cierra y vuelve a abrir Ritvena sin editar.');return;}
     if (this.showBackDialog()) { this.showBackDialog.set(false); return; }
     const focused = document.activeElement;
     if (this.keyboard && focused instanceof HTMLElement) { focused.blur(); return; }

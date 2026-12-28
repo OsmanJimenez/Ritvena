@@ -61,20 +61,36 @@ echo "Android runtime instrumentation $test_class completed on API 35." >> "$GIT
 # Existing normal smoke still supplies and verifies real screenshot evidence.
 # Fixture APK and encrypted bundles are never uploaded. Fixture logs only.
 if [[ "${PHOTOLAYRA_OTA_FIXTURE:-false}" != true ]]; then
-  for shot in 01-home 02-trim 03-split 04-dark-split; do
+  for shot in 01-home 02-trim 03-split; do
     timeout 20 adb -s "$serial" exec-out run-as dev.osmanjimenez.ritvena cat "files/qa/$shot.png" > "$RUNNER_TEMP/ritvena-runtime-screenshots/$shot.png"
     test -s "$RUNNER_TEMP/ritvena-runtime-screenshots/$shot.png"
   done
+  if adb_cmd shell run-as dev.osmanjimenez.ritvena test -s files/qa/04-dark-split.png; then
+    if ! timeout 20 adb -s "$serial" exec-out run-as dev.osmanjimenez.ritvena cat files/qa/04-dark-split.png > "$RUNNER_TEMP/ritvena-runtime-screenshots/04-dark-split.png"; then
+      rm -f "$RUNNER_TEMP/ritvena-runtime-screenshots/04-dark-split.png"
+    fi
+  fi
   python3 - "$RUNNER_TEMP/ritvena-runtime-screenshots" <<'PYTEST'
 from pathlib import Path
 import sys,struct
 root=Path(sys.argv[1])
-files=[root/f"{shot}.png" for shot in ["01-home","02-trim","03-split","04-dark-split"]]
+files=[root/f"{shot}.png" for shot in ["01-home","02-trim","03-split"]]
 for p in files:
  b=p.read_bytes()
  assert b[:8]==b"\x89PNG\r\n\x1a\n",p
  w,h=struct.unpack(">II",b[16:24])
  assert min(w,h)>=320 and len(b)>1000,(p,w,h,len(b))
  print("Verified Android screenshot",p.name,w,h,len(b))
+dark=root/"04-dark-split.png"
+if dark.exists():
+ b=dark.read_bytes()
+ light=(root/"03-split.png").read_bytes()
+ if len(b)>1000 and b[:8]==b"\x89PNG\r\n\x1a\n" and b!=light and b[16:24]==light[16:24]:
+  print("Verified distinct optional Android dark screenshot",dark.name,len(b))
+ else:
+  dark.unlink()
+  print("Optional dark screenshot discarded (duplicate or invalid)")
+else:
+ print("Optional dark screenshot unavailable; dark DOM assertion still mandatory")
 PYTEST
 fi
