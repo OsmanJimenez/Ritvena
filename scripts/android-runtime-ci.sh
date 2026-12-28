@@ -44,7 +44,13 @@ adb_cmd shell svc power stayon true
 adb_cmd shell settings put global window_animation_scale 0
 adb_cmd shell settings put global transition_animation_scale 0
 adb_cmd shell settings put global animator_duration_scale 0
-# Let the disposable image's launcher and compositor settle; no ANR suppression.
+# The captured fixture failure was a Quickstep launcher ANR, not a Ritvena ANR.
+# Isolate only that exact emulator system package. Never stop the app under test
+# or hide Android app ANRs; all instrumentation failures remain hard failures.
+if adb_cmd shell pm path com.android.launcher3 | grep -q '^package:'; then
+  adb_cmd shell am force-stop com.android.launcher3
+  echo "Isolated disposable AOSP Quickstep launcher before app instrumentation."
+fi
 sleep 8
 timeout 120 adb -s "$serial" install -r android/app/build/outputs/apk/debug/app-debug.apk
 timeout 120 adb -s "$serial" install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk

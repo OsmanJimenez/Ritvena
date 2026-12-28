@@ -40,16 +40,47 @@ public class BundledAppTest {
         } while (SystemClock.elapsedRealtime() < deadline);
         fail("Condition not met in real Android WebView: " + js + "; last=" + value);
     }
-    private void screenshot(String name) throws Exception {
+    private void screenshot(ActivityScenario<MainActivity> scenario, String name) throws Exception {
         var inst = InstrumentationRegistry.getInstrumentation();
         File target = new File(inst.getTargetContext().getFilesDir(), "qa");
         target.mkdirs();
-        SystemClock.sleep(750); // DOM readiness may precede the composed frame.
-        Bitmap image = inst.getUiAutomation().takeScreenshot();
-        assertNotNull(image);
-        try (FileOutputStream out = new FileOutputStream(new File(target, name + ".png"))) {
-            assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, out));
-        } finally { image.recycle(); }
+        eval(scenario, "window.__qaComposedFrame=false;requestAnimationFrame(()=>requestAnimationFrame(()=>window.__qaComposedFrame=true));true");
+        waitFor(scenario, "window.__qaComposedFrame===true");
+        long end = SystemClock.elapsedRealtime() + 10000;
+        while (SystemClock.elapsedRealtime() < end) {
+            SystemClock.sleep(500);
+            Bitmap image = inst.getUiAutomation().takeScreenshot();
+            if (image == null) continue;
+            try {
+                var root = inst.getUiAutomation().getRootInActiveWindow();
+                boolean foreground = root != null && "dev.osmanjimenez.ritvena".equals(String.valueOf(root.getPackageName()));
+                // The real home screen has contrasted text/cards within this
+                // region. A white loading frame or system overlay is no evidence.
+                double deviation = interiorDeviation(image);
+                if (foreground && deviation > 10) {
+                    try (FileOutputStream out = new FileOutputStream(new File(target, name + ".png"))) {
+                        assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, out));
+                    }
+                    System.out.println("Verified composed nonblank app screenshot " + name + ", interior deviation=" + deviation);
+                    return;
+                }
+            } finally { image.recycle(); }
+        }
+        fail("Mandatory real nonblank foreground screenshot unavailable: " + name);
+    }
+
+    private static double interiorDeviation(Bitmap bitmap) {
+        double sum=0, squares=0; long count=0;
+        int w=bitmap.getWidth(), h=bitmap.getHeight();
+        for (int y=h/6; y<h*5/6; y+=8) {
+            for (int x=w/10; x<w*9/10; x+=8) {
+                int p=bitmap.getPixel(x,y);
+                double l=(54*((p>>>16)&255)+183*((p>>>8)&255)+19*(p&255))/256.0;
+                sum+=l; squares+=l*l; count++;
+            }
+        }
+        if (count==0) return 0;
+        return Math.sqrt(Math.max(0,squares/count-(sum/count)*(sum/count)));
     }
 
     private static double interiorLuminance(Bitmap bitmap) {
@@ -93,7 +124,9 @@ public class BundledAppTest {
                 if (dark == null) continue;
                 try {
                     double brightness = interiorLuminance(dark);
-                    if (dark.getWidth() == light.getWidth() && dark.getHeight() == light.getHeight()
+                    var root = inst.getUiAutomation().getRootInActiveWindow();
+                    boolean foreground = root != null && "dev.osmanjimenez.ritvena".equals(String.valueOf(root.getPackageName()));
+                    if (foreground && dark.getWidth() == light.getWidth() && dark.getHeight() == light.getHeight()
                             && !dark.sameAs(light) && brightness < reference - 18) {
                         try (FileOutputStream out = new FileOutputStream(output)) {
                             assertTrue(dark.compress(Bitmap.CompressFormat.PNG, 100, out));
@@ -114,7 +147,7 @@ public class BundledAppTest {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             waitFor(scenario,"!!document.querySelector('rv-root h1') && location.origin==='https://localhost'");
             waitFor(scenario,"document.documentElement.dataset.native==='true' && !document.querySelector('pwa-install')");
-            screenshot("01-home");
+            screenshot(scenario, "01-home");
             eval(scenario,"document.querySelector('a[href*=\"/trim\"]').click(); true");
             waitFor(scenario,"location.hash.includes('/trim')");
             scenario.onActivity(activity -> activity.getOnBackPressedDispatcher().onBackPressed());
@@ -126,10 +159,10 @@ public class BundledAppTest {
             String importScript = "(()=>{const b=Uint8Array.from(atob('" + encoded + "'), c=>c.charCodeAt(0));const dt=new DataTransfer();dt.items.add(new File([b],'paisaje-demo.mp4',{type:'video/mp4'}));const input=document.querySelector('input[type=file]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()";
             assertEquals("true",eval(scenario,importScript));
             waitFor(scenario,"location.hash.includes('/trim') && !!document.querySelector('video')");
-            screenshot("02-trim");
+            screenshot(scenario, "02-trim");
             eval(scenario,"document.querySelector('a[href*=\"/split\"]').click(); true");
             waitFor(scenario,"location.hash.includes('/split') && !!document.querySelector('video')");
-            screenshot("03-split");
+            screenshot(scenario, "03-split");
             eval(scenario,"document.querySelector('button[aria-label^=\"Cambiar tema\"]').click(); document.querySelector('button[aria-label^=\"Cambiar tema\"]').click(); true");
             waitFor(scenario,"document.documentElement.dataset.atrTheme==='dark'");
             optionalDarkScreenshot(scenario);

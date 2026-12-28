@@ -49,13 +49,27 @@ public class RitvenaOtaIntegrationTest {
         }
         try{
             System.out.println("OTA failure UI: "+eval(scenario,"document.body?.innerText?.slice(0,1800)"));
-            System.out.println("OTA failure metadata: "+eval(scenario,"JSON.stringify({origin:location.origin,hash:location.hash,marker:document.querySelector('meta[name=ritvena-ota-fixture]')?.content})"));
+            System.out.println("OTA failure metadata: "+eval(scenario,"JSON.stringify({origin:location.origin,hash:location.hash,marker:document.querySelector('meta[name=ritvena-ota-fixture]')?.content,theme:document.documentElement.dataset.atrTheme,savedTheme:localStorage.getItem('ritvena-theme-mode'),themeButton:document.querySelector('button[aria-label^=\\\"Cambiar tema\\\"]')?.getAttribute('aria-label'),checkDisabled:document.querySelector('[data-ota-check]')?.disabled,hidden:document.hidden})"));
         }catch(Exception ignored){}
         fail("OTA WebView condition not met: "+js+" last="+result);
+    }
+    private void committedFrame(ActivityScenario<MainActivity> scenario)throws Exception {
+        CountDownLatch committed=new CountDownLatch(1);
+        scenario.onActivity(a->a.getBridge().getWebView().postVisualStateCallback(
+            SystemClock.uptimeMillis(),new android.webkit.WebView.VisualStateCallback(){
+                @Override public void onComplete(long requestId){committed.countDown();}
+            }));
+        assertTrue("WebView committed frame",committed.await(12,TimeUnit.SECONDS));
+    }
+    private void readyForInput(ActivityScenario<MainActivity> scenario)throws Exception {
+        status(scenario);
+        waitFor(scenario,"!!document.querySelector('[data-ota-check]:not([disabled])')&&!document.hidden");
+        committedFrame(scenario);
     }
     private void tap(ActivityScenario<MainActivity> scenario,String selector)throws Exception {
         String q=JSONObject.quote(selector);
         assertEquals("true",eval(scenario,"(()=>{const e=document.querySelector("+q+");if(!e)return false;e.scrollIntoView({block:'center',behavior:'instant'});return true})()"));
+        committedFrame(scenario);
         SystemClock.sleep(400);
         JSONArray rect=new JSONArray(eval(scenario,"(()=>{const e=document.querySelector("+q+");const r=e.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;return [x,y,devicePixelRatio,e.contains(document.elementFromPoint(x,y))]})()"));
         assertTrue("OTA tap target visible "+selector+" "+rect,rect.getBoolean(3));
@@ -187,8 +201,14 @@ public class RitvenaOtaIntegrationTest {
         try(FixtureServer server=new FixtureServer();ActivityScenario<MainActivity> s=ActivityScenario.launch(MainActivity.class)){
             waitFor(s,"location.origin==='https://localhost'&&!!document.querySelector('rv-root h1')&&!!document.querySelector('[data-ota-check]')");
             connectFixture(s,server);
-            tap(s,"button[aria-label^='Cambiar tema']");tap(s,"button[aria-label^='Cambiar tema']");
-            waitFor(s,"document.documentElement.dataset.atrTheme==='dark'");
+            readyForInput(s);
+            // Fresh install starts in system mode. Verify each actual tap after
+            // the native startup gate and on a committed compositor frame.
+            waitFor(s,"document.documentElement.dataset.atrTheme==='system'&&!!document.querySelector('button[aria-label=\"Cambiar tema: Sistema\"]')");
+            tap(s,"button[aria-label='Cambiar tema: Sistema']");
+            waitFor(s,"document.documentElement.dataset.atrTheme==='light'&&localStorage.getItem('ritvena-theme-mode')==='light'&&!!document.querySelector('button[aria-label=\"Cambiar tema: Claro\"]')");
+            tap(s,"button[aria-label='Cambiar tema: Claro']");
+            waitFor(s,"document.documentElement.dataset.atrTheme==='dark'&&localStorage.getItem('ritvena-theme-mode')==='dark'&&!!document.querySelector('button[aria-label=\"Cambiar tema: Oscuro\"]')");
             tap(s,"[data-ota-check]");waitFor(s,"!!document.querySelector('[data-ota-download]:not([disabled])')");
             tap(s,"[data-ota-download]");waitFor(s,"!!document.querySelector('[data-ota-activate]:not([disabled])')");
             status(s);assertEquals("true",eval(s,"window.__otaStatus.revision===1&&window.__otaStatus.pending&&!window.__otaStatus.activationRequested"));
@@ -214,6 +234,7 @@ public class RitvenaOtaIntegrationTest {
             tap(s,"[data-ota-activate]");
             waitFor(s,"document.querySelector('meta[name=ritvena-ota-fixture]')?.content==='good'&&location.origin==='https://localhost'&&!!document.querySelector('[data-ota-check]')");
             inspectCurrent(s,fixtureVersion(server.goodManifest));
+            readyForInput(s);
             assertEquals("true",eval(s,"document.documentElement.dataset.atrTheme==='dark'&&localStorage.getItem('ritvena-theme-mode')==='dark'&&!document.querySelector('video')&&!navigator.serviceWorker?.controller"));
             connectFixture(s,server);server.mode=FixtureServer.Mode.BAD;
             tap(s,"[data-ota-check]");waitFor(s,"!!document.querySelector('[data-ota-download]:not([disabled])')");tap(s,"[data-ota-download]");
@@ -221,6 +242,7 @@ public class RitvenaOtaIntegrationTest {
             waitFor(s,"document.querySelector('meta[name=ritvena-ota-fixture]')?.content==='bad'");
             waitFor(s,"document.querySelector('meta[name=ritvena-ota-fixture]')?.content==='good'&&!!document.querySelector('[data-ota-check]')");
             inspectCurrent(s,fixtureVersion(server.goodManifest));
+            readyForInput(s);
             assertEquals("true",eval(s,"document.documentElement.dataset.atrTheme==='dark'"));
             status(s);assertEquals("true",eval(s,"window.__otaStatus.revision===2&&!window.__otaStatus.pending"));
             connectFixture(s,server);server.mode=FixtureServer.Mode.GOOD;
