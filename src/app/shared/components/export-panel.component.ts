@@ -1,3 +1,4 @@
+import { SessionSafetyService } from '../../core/native/session-safety.service';
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -199,7 +200,7 @@ import { WorkspaceStateService } from '../../infrastructure/storage/workspace-st
         atrButton
         appearance="filled"
         type="button"
-        [disabled]="disabled() || isProcessing()"
+        [disabled]="disabled() || isProcessing() || safety.busy()"
         (click)="exportRequested.emit()"
       >
         <atr-icon name="download"></atr-icon>
@@ -382,6 +383,7 @@ export class ExportPanelComponent {
   readonly Math = Math;
   readonly config = this.workspace.exportConfig;
   readonly progress = this.workspace.progress;
+  readonly safety=inject(SessionSafetyService);
   readonly isProcessing = this.workspace.isProcessing;
 
   readonly compatibilityProfiles: Array<{ value: CompatibilityProfile; label: string }> = [

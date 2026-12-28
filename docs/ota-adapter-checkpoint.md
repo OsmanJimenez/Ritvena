@@ -1,0 +1,9 @@
+# Ritvena OTA adapter checkpoint (no native activation, no release)
+ 
+This branch prepares only a frontend safety adapter against c4ca1ef. Native source toolkit, build, CI and instrumentation remain pending. Workspace state is memory-only, no project autosave. Native SAF returns a typed saved/cancelled outcome; browser download is not proof of disk persistence. Cancelling preserves results for retry/end-session decision. Import/chain, render through save loop and native save/share hold process-global leases. The restart CTA is available only for native opted-in plugin, home route with no loaded assets, unsaved outputs or live leases and no running export. End session requires explicit confirmation and offers retry of unsaved results; no automatic cancellation. Existing template-only web PWA update is separate.
+
+Future AOSP:
+1. Build default offline APK, verify INTERNET denied and no native OTA controls; retain BundledAppTest.localRuntimeAndBack and file import paisaje-demo.mp4.
+2. Fixture native OTA package uses toolkit pins, root rv-root, mark ritvena-ota-fixture, schema1/code2 and actual root-base native build with scripts/prepare-android-dist.mjs stripping PWA/SW. Verify native ready only after home DOM/theme and no SW controller.
+3. Import real test media, render output, invoke Save and cancel system SAF. Assert cancellation notice, unsaved result retained, restart denied while assets/result exist and during import/render/SAF/share. Retry SAF save to actual permitted target and compare bytes/nonempty output. Confirm discard session and only then check/download good fixture/restart.
+4. Check theme persists across new good bundle, no imported assets/results, same origin, native export still works. Install bad fixture with no app-ready, verify rollback and replay protection. No keys, APK or publication in this checkpoint.

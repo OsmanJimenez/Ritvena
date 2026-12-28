@@ -1,3 +1,4 @@
+import { SessionSafetyService } from './session-safety.service';
 import { Injectable, inject, signal, NgZone } from '@angular/core';
 import { Router } from '@angular/router';
 import { Capacitor } from '@capacitor/core';
@@ -12,6 +13,7 @@ export class NativeRuntimeService {
   private readonly zone = inject(NgZone);
   private readonly router = inject(Router);
   private readonly workspace = inject(WorkspaceStateService);
+  private readonly safety=inject(SessionSafetyService);
   private initialized = false;
   private keyboard = false;
 
@@ -35,13 +37,13 @@ export class NativeRuntimeService {
     if (this.keyboard && focused instanceof HTMLElement) { focused.blur(); return; }
     const disclosure = document.querySelector<HTMLDetailsElement>('details[open]');
     if (disclosure) { disclosure.open = false; return; }
-    if (this.workspace.isProcessing()) {
+    if (this.workspace.isProcessing()||this.safety.busy()) {
       this.message.set('Cancela la operación antes de volver.');
       return;
     }
     this.message.set('');
     if (this.router.url !== '/') {
-      if (this.workspace.videoAssets().length || this.workspace.audioAssets().length) {
+      if (this.workspace.videoAssets().length || this.workspace.audioAssets().length || this.safety.unsaved().length) {
         this.showBackDialog.set(true);
       } else await this.router.navigateByUrl('/');
       return;
@@ -50,6 +52,7 @@ export class NativeRuntimeService {
   }
 
   async leaveTool(): Promise<void> {
+    if(this.workspace.isProcessing()||this.safety.busy())return;
     this.showBackDialog.set(false);
     await this.router.navigateByUrl('/');
   }
