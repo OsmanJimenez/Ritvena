@@ -26,10 +26,16 @@ export class OtaService {
     try{
       const status=await bridge.status();
       if(!status.enabled)return;
-      // Only healthy native root, restored theme and no controlling SW can acknowledge.
-      if(location.origin!=='https://localhost'||!document.querySelector('rv-root h1')||
-          document.documentElement.dataset['atrTheme']!==this.theme.mode()||
-          navigator.serviceWorker?.controller)return;
+      // Wait boundedly for router and theme initialization, never acknowledge
+      // a marker-only rollback bundle or a controlled service worker.
+      const healthy=()=>!document.hidden&&this.router.url==='/'&&location.origin==='https://localhost'&&
+        !!document.querySelector('rv-root h1')&&document.documentElement.dataset['atrTheme']===this.theme.mode()&&
+        !navigator.serviceWorker?.controller&&this.safety.canRestart(...this.args());
+      const end=performance.now()+6500;
+      while(!healthy()&&performance.now()<end)await new Promise(r=>setTimeout(r,100));
+      if(!healthy())return;
+      const saved=localStorage.getItem('ritvena-theme-mode');
+      if(saved&&['dark','light','system'].includes(saved)&&saved!==this.theme.mode())return;
       await capgo.notifyAppReady();
       this.pending.set((await bridge.status()).pending);
       this.enabled.set(true);

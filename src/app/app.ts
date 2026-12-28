@@ -102,16 +102,16 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
 
       @if (safety.notice()) { <div role="status" class="rv-native-notice">{{ safety.notice() }} <button atrButton size="small" (click)="safety.notice.set('')">Cerrar</button></div> }
       @if (videoCount() || audioCount() || safety.unsaved().length) {
-        <button atrButton size="small" [disabled]="safety.busy()" (click)="ota.requestEndSession()">Finalizar sesión</button>
+        <button atrButton size="small" [disabled]="safety.busy()" data-ota-end (click)="ota.requestEndSession()">Finalizar sesión</button>
       }
       @if (ota.enabled()) {
         <section aria-label="Actualizaciones en vivo" class="rv-ota">
-          <button atrButton size="small" [disabled]="ota.working() || safety.busy()" (click)="ota.check()">Buscar actualización</button>
+          <button atrButton size="small" [disabled]="ota.working() || safety.busy()" data-ota-check (click)="ota.check()">Buscar actualización</button>
           @if (ota.offer(); as candidate) {
-            <button atrButton size="small" [disabled]="!ota.canRestart()" (click)="ota.download()">Preparar {{ candidate.version }}</button>
+            <button atrButton size="small" [disabled]="!ota.canRestart()" data-ota-download (click)="ota.download()">Preparar {{ candidate.version }}</button>
           }
           @if (ota.pending()) {
-            <button atrButton size="small" [disabled]="!ota.canRestart()" (click)="ota.restart()">Reiniciar y actualizar</button>
+            <button atrButton size="small" [disabled]="!ota.canRestart()" data-ota-activate (click)="ota.restart()">Reiniciar y actualizar</button>
           }
           @if (ota.message()) { <span role="status">{{ ota.message() }}</span> }
         </section>
@@ -121,10 +121,10 @@ import { PwaInstallComponent } from './shared/components/pwa-install/pwa-install
           <h2>Finalizar sesión de edición</h2>
           <p>Se perderán archivos importados, ajustes y resultados que no hayas guardado. Puedes guardar los resultados pendientes antes de descartar la sesión.</p>
           @for (item of safety.unsaved(); track item) {
-            <p>{{ item.filename }} <button atrButton size="small" [disabled]="safety.busy()" (click)="savePending(item)">Guardar</button></p>
+            <p>{{ item.filename }} <button atrButton size="small" [disabled]="safety.busy()" data-ota-save-pending (click)="savePending(item)">Guardar</button></p>
           }
           <button atrButton appearance="outlined" (click)="ota.endDialog.set(false)">Seguir editando</button>
-          <button atrButton [disabled]="safety.busy()" (click)="ota.confirmEndSession()">Confirmar descartar y finalizar</button>
+          <button atrButton [disabled]="safety.busy()" data-ota-confirm-end (click)="ota.confirmEndSession()">Confirmar descartar y finalizar</button>
         </section></div>
       }
       <main class="rv-main">

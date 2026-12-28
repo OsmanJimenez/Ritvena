@@ -1,4 +1,64 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
 apply plugin: 'com.android.application'
+
+// OTA is a distinct native build mode, opt-in and sideload-only. The default
+// manifest and native dependency list must stay offline. A stale cap sync
+// following a fixture/owner build cannot accidentally enter another APK.
+def photoLayraOtaEnabled = System.getenv('PHOTOLAYRA_OTA_ENABLED') == 'true'
+def photoLayraOtaFixture = System.getenv('PHOTOLAYRA_OTA_FIXTURE') == 'true'
+def otaChannel = System.getenv('PHOTOLAYRA_OTA_CHANNEL') ?: ''
+def otaManifestPublicKey = photoLayraOtaEnabled ? (System.getenv('PHOTOLAYRA_OTA_MANIFEST_PUBLIC_KEY') ?: '') : ''
+def otaRsaPublicKey = photoLayraOtaEnabled ? (System.getenv('PHOTOLAYRA_OTA_RSA_PUBLIC_KEY') ?: '').replace('\\n', '\n').trim() : ''
+if (photoLayraOtaFixture && (!photoLayraOtaEnabled || System.getenv('GITHUB_ACTIONS') != 'true' || System.getenv('GITHUB_EVENT_NAME') != 'pull_request')) {
+    throw new GradleException('OTA fixture is restricted to CI pull_request instrumentation')
+}
+if (photoLayraOtaEnabled && (otaChannel != 'sideload' || !(otaManifestPublicKey ==~ /[A-Za-z0-9_-]{80,200}/) || !otaRsaPublicKey.startsWith('-----BEGIN RSA PUBLIC KEY-----'))) {
+    throw new GradleException('OTA requires sideload and immutable RSA/P-256 public anchors')
+}
+def syncedConfigFile = file('src/main/assets/capacitor.config.json')
+def syncedPluginsFile = file('src/main/assets/capacitor.plugins.json')
+def syncedSettings = rootProject.file('capacitor.settings.gradle')
+def syncedDependencies = file('capacitor.build.gradle')
+def usesCapgo = syncedPluginsFile.exists() && new JsonSlurper().parse(syncedPluginsFile).any { it.pkg == '@capgo/capacitor-updater' }
+def settingsUseCapgo = syncedSettings.exists() && syncedSettings.text.contains('capgo-capacitor-updater')
+def dependencyUseCapgo = syncedDependencies.exists() && syncedDependencies.text.contains('capgo-capacitor-updater')
+if (usesCapgo != photoLayraOtaEnabled || settingsUseCapgo != photoLayraOtaEnabled || dependencyUseCapgo != photoLayraOtaEnabled) {
+    throw new GradleException('Stale OTA native sync. Run cap sync android with the intended OTA environment before assembling.')
+}
+if (syncedConfigFile.exists()) {
+    def config = new JsonSlurper().parse(syncedConfigFile)
+    def updater = config.plugins?.CapacitorUpdater
+    if (!photoLayraOtaEnabled && updater != null) throw new GradleException('Offline build unexpectedly carries updater configuration')
+    if (photoLayraOtaEnabled && (updater == null || updater.publicKey?.trim() != otaRsaPublicKey || updater.photoLayraLocalOnly != true || updater.autoUpdate != 'off' || updater.updateUrl != '' || updater.channelUrl != '' || updater.statsUrl != '')) {
+        throw new GradleException('Native OTA sync anchors/config do not match requested immutable settings')
+    }
+} else if (photoLayraOtaEnabled) {
+    throw new GradleException('OTA requires an exact native cap sync before assembling')
+}
+if (photoLayraOtaFixture) {
+    gradle.taskGraph.whenReady { graph ->
+        if (graph.allTasks.any { it.project.path == ':app' && it.name.toLowerCase(java.util.Locale.ROOT).contains('release') }) {
+            throw new GradleException('OTA fixtures can never assemble/sign a release APK')
+        }
+    }
+}
+
+def runtimeRoot = rootProject.file('../.ota-runtime/generated')
+if (photoLayraOtaEnabled) {
+    def provenanceFile = new File(runtimeRoot, 'provenance.json')
+    if (!provenanceFile.isFile()) throw new GradleException('Missing generated OTA runtime: run android:sync with opt-in')
+    def provenance = new JsonSlurper().parse(provenanceFile)
+    def product = new JsonSlurper().parse(rootProject.file('../ota-product.json'))
+    if (provenance.commit != 'f30005f2372175a83c423879577baba595af85ed' || provenance.product != product || product.appId != 'dev.osmanjimenez.ritvena' || product.nativeBuild != 2 || product.schema != 1) throw new GradleException('Stale or incompatible generated OTA runtime')
+    provenance.files.each { entry ->
+        def source = new File(runtimeRoot, entry.output)
+        if (!source.canonicalFile.toPath().startsWith(runtimeRoot.canonicalFile.toPath()) || !source.isFile()) throw new GradleException('Missing OTA runtime file')
+        def digest = java.security.MessageDigest.getInstance('SHA-256').digest(source.bytes).encodeHex().toString()
+        if (digest != entry.sha256) throw new GradleException('Generated OTA runtime integrity drift')
+    }
+}
 
 def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
 def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
@@ -10,11 +70,33 @@ def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 android {
     namespace = "dev.osmanjimenez.ritvena"
     compileSdk = rootProject.ext.compileSdkVersion
+    buildFeatures { buildConfig true }
+    sourceSets {
+        main {
+            if (photoLayraOtaEnabled) {
+                manifest.srcFile 'src/ota/AndroidManifest.xml'
+                java.srcDirs += [new File(runtimeRoot, 'android/app/src/main/java'), new File(runtimeRoot, 'android/app/src/ota/java')]
+            }
+        }
+        test {
+            if (photoLayraOtaEnabled) java.srcDirs += [new File(runtimeRoot, 'android/app/src/test/java')]
+        }
+        androidTest {
+            if (photoLayraOtaFixture) {
+                java.srcDirs += ['src/otaAndroidTest/java']
+                assets.srcDirs += [project.layout.buildDirectory.dir('generated/ota-fixtures/androidTestAssets').get().asFile]
+            }
+        }
+    }
     defaultConfig {
         applicationId "dev.osmanjimenez.ritvena"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
+        versionCode 2
         versionName "0.1.0"
+        buildConfigField 'boolean', 'PHOTOLAYRA_OTA_ENABLED', photoLayraOtaEnabled.toString()
+        buildConfigField 'boolean', 'PHOTOLAYRA_OTA_FIXTURE', photoLayraOtaFixture.toString()
+        buildConfigField 'boolean', 'PHOTOLAYRA_OTA_TEST_FIXTURE', photoLayraOtaFixture.toString()
+        buildConfigField 'String', 'PHOTOLAYRA_OTA_MANIFEST_PUBLIC_KEY', JsonOutput.toJson(otaManifestPublicKey)
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -38,7 +120,9 @@ dependencies {
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test:runner:1.7.0"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
 }
 
 apply from: 'capacitor.build.gradle'
+

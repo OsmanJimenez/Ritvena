@@ -201,7 +201,7 @@ import { WorkspaceStateService } from '../../infrastructure/storage/workspace-st
         appearance="filled"
         type="button"
         [disabled]="disabled() || isProcessing() || safety.busy()"
-        (click)="exportRequested.emit()"
+        data-export-run (click)="exportRequested.emit()"
       >
         <atr-icon name="download"></atr-icon>
         {{ isProcessing() ? 'Procesando localmente…' : primaryActionLabel() }}
@@ -231,7 +231,7 @@ import { WorkspaceStateService } from '../../infrastructure/storage/workspace-st
               appearance="filled"
               size="small"
               type="button"
-              (click)="downloadAgain.emit(res)"
+              data-export-save (click)="downloadAgain.emit(res)"
             >
               <atr-icon name="download"></atr-icon>
               Descargar de nuevo

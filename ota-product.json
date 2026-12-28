@@ -1,0 +1,14 @@
+{
+  "appId": "dev.osmanjimenez.ritvena",
+  "repo": "OsmanJimenez/Ritvena",
+  "productName": "Ritvena",
+  "manifestUrl": "https://osmanjimenez.github.io/Ritvena/updates/manifest.json",
+  "schema": 1,
+  "nativeBuild": 2,
+  "channel": "sideload",
+  "webDir": "dist/ritvena/browser",
+  "fixtureRoot": "rv-root",
+  "fixtureMarker": "ritvena-ota-fixture",
+  "goodVersion": "0.1.1",
+  "badVersion": "0.1.2"
+}

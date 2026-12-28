@@ -25,3 +25,5 @@ Thumbs.db
 *.keystore
 android/local.properties
 android/app/google-services.json
+
+.ota-runtime/
