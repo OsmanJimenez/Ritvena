@@ -12,11 +12,31 @@ concurrency:
   group: android-ritvena-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  apk:
+  chromium:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run verify
+      - run: npx playwright install --with-deps chromium
+      - name: Real Chromium desktop/mobile against production build
+        run: RITVENA_PRODUCTION_E2E=1 npm run test:e2e
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -50,21 +70,20 @@ jobs:
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | tee /tmp/ritvena-badging
-          grep -q "package: name='dev.osmanjimenez.ritvena' versionCode='$(jq -r .versionCode ../android/debug-release.json)' versionName='$(jq -r .version ../android/debug-release.json)'" /tmp/ritvena-badging
-          ! "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" | grep -E 'android.permission.(INTERNET|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|AD_ID)'
+          grep -q "package: name='dev.osmanjimenez.ritvena' versionCode='$(jq -r .nativeBuild ../ota-product.json)' versionName='$(jq -r .version ../package.json)'" /tmp/ritvena-badging
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" | tee /tmp/ritvena-permissions
+          ! grep -E 'android.permission.(INTERNET|ACCESS_NETWORK_STATE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_|MANAGE_EXTERNAL_STORAGE|POST_NOTIFICATIONS|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|AD_ID)|com.google.android.gms.permission.AD_ID' /tmp/ritvena-permissions
+          TEST_APK=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          TMP=$(mktemp -d)
+          trap 'rm -rf "$TMP"' EXIT
+          unzip -q "$TEST_APK" 'classes*.dex' -d "$TMP"
+          for dex in "$TMP"/classes*.dex; do "$ANDROID_HOME/build-tools/36.0.0/dexdump" "$dex" >> "$TMP/classes.txt"; done
+          grep -F "Ldev/osmanjimenez/ritvena/BundledAppTest;" "$TMP/classes.txt"
+          grep -F "Landroidx/test/runner/AndroidJUnitRunner;" "$TMP/classes.txt"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep -q 'CN=Android Debug'
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep -q application-debuggable
           sha256sum "$apk" | awk '{print $1}' > app/build/outputs/apk/debug/app-debug.apk.sha256
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: ritvena-debug-apk
-          path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/debug/app-debug.apk.sha256
-          retention-days: 5
-          if-no-files-found: error
-      - name: Runtime smoke on Android emulator
+      - name: Mandatory Runtime smoke on Android emulator
         shell: bash
         run: bash scripts/android-runtime-ci.sh
       - name: Upload real Android screenshot evidence
@@ -72,32 +91,94 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ritvena-android-screenshots
-          path: ${{ runner.temp }}/ritvena-runtime-screenshots/*.png
+          path: |
+            ${{ runner.temp }}/ritvena-runtime-screenshots/*.png
+            ${{ runner.temp }}/ritvena-emulator.log
+            ${{ runner.temp }}/ritvena-instrumentation.log
+            ${{ runner.temp }}/ritvena-logcat.log
           if-no-files-found: ignore
           retention-days: 5
 
 
-  publish-debug:
-    name: Publish owner-authorized temporary debug prerelease
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: apk
+  ota-fixture:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
-      - uses: actions/download-artifact@v4
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
-          name: ritvena-debug-apk
-          path: release-artifact
-      - uses: actions/download-artifact@v4
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v4
         with:
-          name: ritvena-android-screenshots
-          path: release-evidence
-      - name: Verify and publish immutable temporary prerelease
+          java-version: '21'
+          distribution: temurin
+      - name: Install official SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$RUNNER_TEMP/ritvena-sdk"
+          mkdir -p "$SDK/cmdline-tools" "$RUNNER_TEMP/sdk-download"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip -o "$RUNNER_TEMP/sdk-download/cli.zip"
+          echo "5fdcc763663eefb86a5b8879697aa6088b041e70  $RUNNER_TEMP/sdk-download/cli.zip" | sha1sum -c -
+          unzip -q "$RUNNER_TEMP/sdk-download/cli.zip" -d "$RUNNER_TEMP/sdk-download"
+          mv "$RUNNER_TEMP/sdk-download/cmdline-tools" "$SDK/cmdline-tools/19.0"
+          set +o pipefail
+          yes | "$SDK/cmdline-tools/19.0/bin/sdkmanager" --sdk_root="$SDK" 'platforms;android-37.0' 'build-tools;36.0.0' platform-tools
+          set -o pipefail
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck && npm test
+      - run: npm run build:android
+      - name: Materialize hash-verified owner toolkit and generate disposable signed fixtures
         env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ github.sha }}
-        run: bash scripts/publish-debug-prerelease.sh
+          PHOTOLAYRA_OTA_FIXTURE: 'true'
+          FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node scripts/materialize-ota-runtime.mjs
+          GITHUB_SHA="$FIXTURE_SOURCE_SHA" node .ota-runtime/generated/scripts/prepare-ota-fixtures.mjs
+      - name: Verify pinned Capgo local policy and integrity checks
+        run: (cd .ota-runtime/generated && bash scripts/test-capgo-hardening.sh && bash scripts/test-capgo-local-policy.sh)
+      - run: npm run android:sync
+      - name: Assemble + validate APK identity and permissions
+        run: |
+          cd android
+          bash gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest --no-daemon
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | tee /tmp/ritvena-badging
+          grep -q "package: name='dev.osmanjimenez.ritvena' versionCode='$(jq -r .nativeBuild ../ota-product.json)' versionName='$(jq -r .version ../package.json)'" /tmp/ritvena-badging
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$apk" | tee /tmp/ritvena-permissions
+          grep -F 'android.permission.INTERNET' /tmp/ritvena-permissions
+          grep -F 'android.permission.ACCESS_NETWORK_STATE' /tmp/ritvena-permissions
+          ! grep -E 'android.permission.(READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_|MANAGE_EXTERNAL_STORAGE|POST_NOTIFICATIONS|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|WAKE_LOCK|FOREGROUND_SERVICE|RECEIVE_BOOT_COMPLETED|AD_ID)|com.google.android.gms.permission.AD_ID' /tmp/ritvena-permissions
+          TEST_APK=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          TMP=$(mktemp -d)
+          trap 'rm -rf "$TMP"' EXIT
+          unzip -q "$TEST_APK" 'classes*.dex' -d "$TMP"
+          for dex in "$TMP"/classes*.dex; do "$ANDROID_HOME/build-tools/36.0.0/dexdump" "$dex" >> "$TMP/classes.txt"; done
+          grep -F "Ldev/osmanjimenez/ritvena/ota/RitvenaOtaIntegrationTest;" "$TMP/classes.txt"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep -q 'CN=Android Debug'
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep -q application-debuggable
+          sha256sum "$apk" | awk '{print $1}' > app/build/outputs/apk/debug/app-debug.apk.sha256
+      - name: Mandatory Runtime smoke on Android emulator
+        shell: bash
+        run: bash scripts/android-runtime-ci.sh
+      - name: Upload real Android screenshot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ritvena-ota-qa-evidence
+          path: |
+            ${{ runner.temp }}/ritvena-runtime-screenshots/*.png
+            ${{ runner.temp }}/ritvena-emulator.log
+            ${{ runner.temp }}/ritvena-instrumentation.log
+            ${{ runner.temp }}/ritvena-logcat.log
+          if-no-files-found: ignore
+          retention-days: 5
+
