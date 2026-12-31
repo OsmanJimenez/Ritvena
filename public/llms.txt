@@ -1,0 +1,26 @@
+# Ritvena
+
+> Estudio multimedia local en el navegador para cortar, dividir, unir y reencuadrar vídeos, editar audio e incorporar pistas de audio proporcionadas por el usuario. Procesa medios directamente en el dispositivo sin subir archivos.
+
+La aplicación prioriza flujos directos de importación, configuración, vista previa y exportación. Usa Mediabunny, WebCodecs y Web Audio; los formatos que puede leer o escribir dependen de las capacidades del navegador. La división permite intervalos o marcas temporales, y el reencuadre contempla ajuste, relleno y fondos.
+
+## Herramientas web
+
+- [Abrir Ritvena](https://osmanjimenez.github.io/Ritvena/): Catálogo de herramientas multimedia.
+- [Cortar vídeo](https://osmanjimenez.github.io/Ritvena/#/trim): Conservar o eliminar un intervalo con controles de tiempo precisos.
+- [Dividir vídeo](https://osmanjimenez.github.io/Ritvena/#/split): Segmentación por intervalos, cantidad de partes o marcas temporales.
+- [Agregar música](https://osmanjimenez.github.io/Ritvena/#/music): Mezcla y alineación de pistas aportadas por el usuario.
+- [Unir vídeos](https://osmanjimenez.github.io/Ritvena/#/merge): Ordenar y recortar clips antes de unirlos.
+- [Editar audio](https://osmanjimenez.github.io/Ritvena/#/audio): Silenciar, ajustar volumen o extraer audio.
+- [Adaptar formato](https://osmanjimenez.github.io/Ritvena/#/resize): Reencuadre para proporciones verticales, cuadradas u horizontales.
+
+## Documentación
+
+- [README](https://raw.githubusercontent.com/OsmanJimenez/Ritvena/main/README.md): Capacidades y estrategias de procesamiento de medios.
+- [Compatibilidad multimedia](https://raw.githubusercontent.com/OsmanJimenez/Ritvena/main/docs/MEDIA-COMPATIBILITY.md): Formatos y capacidades dependientes del navegador.
+- [Limitaciones conocidas](https://raw.githubusercontent.com/OsmanJimenez/Ritvena/main/docs/KNOWN-LIMITATIONS.md): Restricciones de procesamiento y exportación.
+- [Arquitectura](https://raw.githubusercontent.com/OsmanJimenez/Ritvena/main/docs/ARCHITECTURE.md): Organización de los motores y las herramientas.
+
+## Optional
+
+- [Repositorio](https://github.com/OsmanJimenez/Ritvena): Código y documentación de desarrollo.
